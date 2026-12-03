@@ -31,27 +31,88 @@
       bottom: 14px;
       left: 50%;
       transform: translateX(-50%);
-      color: rgba(255, 255, 255, 0.35);
+      color: rgba(210, 215, 235, 0.42);
       font-size: 12px;
       letter-spacing: 0.5px;
       pointer-events: none;
-      transition: opacity 0.4s ease;
+      transition: opacity 0.3s ease;
     }
   </style>
 </head>
 <body>
   <canvas id="scene"></canvas>
-  <div class="hint">Click or press Space / R to replay</div>
+  <div class="hint" id="hint">Click the gift box to open</div>
 
   <script>
     (() => {
-      const BASE_W = 900;
-      const BASE_H = 720;
-      const CELL_W = 10;
-      const CELL_H = 14;
-      const COLS = Math.floor(BASE_W / CELL_W);
-      const ROWS = Math.floor(BASE_H / CELL_H);
-      const DENSITY_CHARS = " .:-=+*#%@";
+      // High-density ASCII grid matching reference video
+      const CW = 6;
+      const CH = 12;
+      const COLS = 136;
+      const ROWS = 64;
+      const WIDTH = COLS * CW;   // 816
+      const HEIGHT = ROWS * CH;  // 768
+      const CX = WIDTH * 0.5;
+
+      // Isometric gift box dimensions
+      const BW = 152.0;
+      const BH = 52.0;
+      const SHT = 148.0;
+      const LW = 166.0;
+      const LH = 57.0;
+      const LHT = 36.0;
+      const Y0 = 246.0;
+      const FCY = Y0 + BH + SHT;
+
+      const clamp = (v, lo = 0, hi = 1) => (v < lo ? lo : v > hi ? hi : v);
+      const lerp = (a, b, t) => a + (b - a) * t;
+      const smoothstep = (e0, e1, x) => {
+        const t = clamp(e1 !== e0 ? (x - e0) / (e1 - e0) : 0);
+        return t * t * (3 - 2 * t);
+      };
+      const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t), 3);
+      const easeInCubic = (t) => Math.pow(clamp(t), 3);
+      const easeInOutCubic = (t) => {
+        const u = clamp(t);
+        return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) * 0.5;
+      };
+
+      const sc = (c, s) => [clamp(c[0] * s), clamp(c[1] * s), clamp(c[2] * s)];
+      const mix = (a, b, t) => [
+        lerp(a[0], b[0], t),
+        lerp(a[1], b[1], t),
+        lerp(a[2], b[2], t),
+      ];
+      const rgbCss = (c) =>
+        `rgb(${Math.round(clamp(c[0]) * 255)},${Math.round(clamp(c[1]) * 255)},${Math.round(clamp(c[2]) * 255)})`;
+
+      // Deterministic cell hash
+      const HS = Array.from({ length: ROWS }, (_, r) =>
+        Array.from({ length: COLS }, (_, c) => ((Math.imul(r, 73856093) ^ Math.imul(c, 19349663)) >>> 0) & 0xffff)
+      );
+
+      // Seeded PRNG for deterministic particles
+      let seed = 42;
+      const rand = () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+      const randRange = (a, b) => a + (b - a) * rand();
+      const randChoice = (arr) => arr[Math.floor(rand() * arr.length)];
+
+      const PAPER_TOP = [0.94, 0.42, 0.58];
+      const PAPER_LEFT = [0.86, 0.34, 0.50];
+      const PAPER_RIGHT = [0.64, 0.20, 0.34];
+      const RIBBON_BRIGHT = [0.90, 0.95, 1.00];
+      const RIBBON_EDGE = [0.62, 0.76, 0.96];
+      const WARM_GLOW = [1.00, 0.62, 0.44];
+
+      const PANELS = [
+        [[CX - BW, Y0 + BH + SHT], [BW, -BH], [-0.866, -0.5], false],
+        [[CX, Y0 + SHT], [BW, BH], [0.866, -0.5], false],
+        [[CX - BW, Y0 + BH + SHT], [BW, BH], [-0.866, 0.5], true],
+        [[CX, Y0 + 2 * BH + SHT], [BW, -BH], [0.866, 0.5], true],
+      ];
 
       const BITMAP_FONT = {
         I: ["#", "#", "#", "#", "#"],
@@ -64,534 +125,838 @@
         " ": [" ", " ", " ", " ", " "],
       };
 
-      const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
-      const lerp = (a, b, t) => a + (b - a) * t;
-      const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
-      const easeInOutCubic = (t) =>
-        t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      const SPARKLE_PALETTE = [
+        [0.45, 0.92, 0.98],
+        [1.00, 0.54, 0.76],
+        [1.00, 0.84, 0.42],
+        [0.56, 0.94, 0.64],
+        [0.76, 0.62, 1.00],
+        [1.00, 0.62, 0.48],
+      ];
 
-      function rgbCss(r, g, b) {
-        const ri = Math.round(clamp(r) * 255);
-        const gi = Math.round(clamp(g) * 255);
-        const bi = Math.round(clamp(b) * 255);
-        return `rgb(${ri},${gi},${bi})`;
+      function shadeChar(bright, nx = 0, ny = 0, hval = 0, directional = true) {
+        if (bright > 0.85) return "0@%"[hval % 3];
+        if (bright > 0.70) return "%0@"[hval % 3];
+        if (bright > 0.54) {
+          if (directional && Math.abs(nx) > 0.42 && hval % 3 !== 0) {
+            return nx * ny >= 0 ? "\\" : "/";
+          }
+          return "%#0"[hval % 3];
+        }
+        if (bright > 0.38) {
+          if (directional && Math.abs(nx) > 0.48 && hval % 2 === 0) {
+            return nx * ny >= 0 ? "\\" : "/";
+          }
+          return "=%*"[hval % 3];
+        }
+        if (bright > 0.23) return "+*:"[hval % 3];
+        return ":."[hval % 2];
       }
 
-      function renderBitmapTextMask(text, centerGx, centerGy) {
-        const rows = 5;
-        const glyphs = [...text].map((ch) => BITMAP_FONT[ch]);
-        const totalW =
-          glyphs.reduce((sum, g) => sum + g[0].length, 0) + (glyphs.length - 1);
-        const startX = Math.round(centerGx - totalW / 2);
-        const startY = Math.round(centerGy - rows / 2);
-        const coords = new Set();
-        let cx = startX;
-        for (const g of glyphs) {
-          const gw = g[0].length;
-          for (let r = 0; r < rows; r++) {
-            for (let c = 0; c < gw; c++) {
-              if (g[r][c] === "#") {
-                coords.add(`${cx + c},${startY + r}`);
+      // -------------------------------------------------------------------
+      // Closed Gift Box, Lid, Untying Bow, and 4-Panel Unfolding
+      // -------------------------------------------------------------------
+      function buildClosedBoxBody() {
+        const out = [];
+        for (let rr = 0; rr < ROWS; rr++) {
+          const y = (rr + 0.5) * CH;
+          for (let cc = 0; cc < COLS; cc++) {
+            const x = (cc + 0.5) * CW;
+            const hv = HS[rr][cc];
+
+            if (x >= CX - BW && x < CX) {
+              const u = (x - (CX - BW)) / BW;
+              const yTop = Y0 + BH + u * BH;
+              if (y >= yTop && y <= yTop + SHT) {
+                const v = (y - yTop) / SHT;
+                const ribD = Math.abs(u - 0.5);
+                let ch, col;
+                if (ribD < 0.13) {
+                  const rt = 1 - ribD / 0.13;
+                  const b = (0.78 + 0.22 * rt) * (1 - 0.22 * v);
+                  col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), b);
+                  ch = rt > 0.55 ? "0" : rt > 0.25 ? "%" : "\\";
+                } else {
+                  const ef = smoothstep(0, 0.06, u) * smoothstep(1, 0.95, u);
+                  const b = (0.80 - 0.34 * v) * (0.74 + 0.26 * ef);
+                  col = sc(PAPER_LEFT, b);
+                  ch = shadeChar(b * 0.96, -0.3, 0.4, hv, false);
+                }
+                out.push({ rr, cc, ch, css: rgbCss(col), col });
+              }
+            } else if (x >= CX && x <= CX + BW) {
+              const u = (x - CX) / BW;
+              const yTop = Y0 + 2 * BH - u * BH;
+              if (y >= yTop && y <= yTop + SHT) {
+                const v = (y - yTop) / SHT;
+                const ribD = Math.abs(u - 0.5);
+                let ch, col;
+                if (ribD < 0.13) {
+                  const rt = 1 - ribD / 0.13;
+                  const b = (0.72 + 0.22 * rt) * (1 - 0.25 * v);
+                  col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), b);
+                  ch = rt > 0.6 ? "0" : "%";
+                } else {
+                  const ef = smoothstep(0, 0.06, u) * smoothstep(1, 0.94, u);
+                  const b = (0.68 - 0.32 * v) * (0.72 + 0.28 * ef);
+                  col = sc(PAPER_RIGHT, b);
+                  ch = shadeChar(b * 0.94, 0.3, 0.4, hv, false);
+                }
+                out.push({ rr, cc, ch, css: rgbCss(col), col });
               }
             }
           }
-          cx += gw + 1;
         }
-        return coords;
+        return out;
       }
 
-      function buildFlowerPoints() {
-        const points = [];
-        const layers = [
-          [5, 0.30, -0.15, 0.25, [1.0, 0.45, 0.60], [1.0, 0.72, 0.80], 42, 7],
-          [5, 0.55, -0.05, 0.52, [0.95, 0.35, 0.52], [1.0, 0.78, 0.85], 56, 8],
-          [6, 0.82,  0.08, 0.80, [0.88, 0.28, 0.46], [1.0, 0.84, 0.90], 70, 9],
-          [7, 1.05,  0.20, 1.05, [0.78, 0.24, 0.42], [0.98, 0.88, 0.92], 80, 9],
-        ];
+      function writeLidToGrid(gridCh, gridCol, dyOffset = 0) {
+        const lidCy = Y0 + BH - 12 + dyOffset;
+        const minR = Math.max(0, Math.floor((lidCy - LH - 4) / CH));
+        const maxR = Math.min(ROWS, Math.floor((lidCy + LH + LHT + 6) / CH) + 1);
+        const minC = Math.max(0, Math.floor((CX - LW - 4) / CW));
+        const maxC = Math.min(COLS, Math.floor((CX + LW + 4) / CW) + 1);
 
-        for (const [numPetals, rScale, yOff, tilt, cIn, cOut, nu, nv] of layers) {
-          const phaseShift = numPetals * 0.37;
-          for (let iu = 0; iu < nu; iu++) {
-            const u = (iu / nu) * Math.PI * 2;
-            const petalWave = 0.5 + 0.5 * Math.cos(numPetals * u + phaseShift);
-            const petalShape = 0.65 + 0.35 * Math.pow(petalWave, 0.7);
-            for (let iv = 0; iv < nv; iv++) {
-              const v = (iv + 0.5) / nv;
-              const rad = rScale * (0.25 + 0.75 * v) * petalShape;
-              const cup = Math.sin(v * Math.PI * 0.65) * tilt;
-              const x = rad * Math.cos(u);
-              const z = rad * Math.sin(u);
-              const y = yOff - cup * 0.45 + 0.25 * v * v;
+        for (let rr = minR; rr < maxR; rr++) {
+          const y = (rr + 0.5) * CH;
+          for (let cc = minC; cc < maxC; cc++) {
+            const x = (cc + 0.5) * CW;
+            const hv = HS[rr][cc];
+            const idx = rr * COLS + cc;
 
-              let nx = Math.cos(u) * Math.sin(tilt);
-              let nz = Math.sin(u) * Math.sin(tilt);
-              let ny = -Math.cos(tilt);
-              const nLen = Math.hypot(nx, ny, nz) || 1;
-              nx /= nLen;
-              ny /= nLen;
-              nz /= nLen;
+            if (x >= CX - LW && x < CX) {
+              const u = (x - (CX - LW)) / LW;
+              const yEdge = lidCy + u * LH;
+              if (y >= yEdge && y <= yEdge + LHT) {
+                const v = (y - yEdge) / LHT;
+                const ribD = Math.abs(u - 0.5);
+                if (ribD < 0.125) {
+                  const rt = 1 - ribD / 0.125;
+                  gridCh[idx] = rt > 0.5 ? "0" : "%";
+                  gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.90 - 0.15 * v));
+                } else {
+                  const b = 0.88 - 0.22 * v;
+                  gridCh[idx] = shadeChar(b, -0.5, 0.3, hv);
+                  gridCol[idx] = rgbCss(sc(PAPER_TOP, b));
+                }
+              }
+            } else if (x >= CX && x <= CX + LW) {
+              const u = (x - CX) / LW;
+              const yEdge = lidCy + LH - u * LH;
+              if (y >= yEdge && y <= yEdge + LHT) {
+                const v = (y - yEdge) / LHT;
+                const ribD = Math.abs(u - 0.5);
+                if (ribD < 0.125) {
+                  const rt = 1 - ribD / 0.125;
+                  gridCh[idx] = rt > 0.55 ? "0" : "%";
+                  gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.80 - 0.15 * v));
+                } else {
+                  const b = 0.72 - 0.20 * v;
+                  gridCh[idx] = shadeChar(b, 0.5, 0.3, hv);
+                  gridCol[idx] = rgbCss(sc(mix(PAPER_TOP, PAPER_RIGHT, 0.45), b));
+                }
+              }
+            }
 
-              const col = [
-                lerp(cIn[0], cOut[0], v),
-                lerp(cIn[1], cOut[1], v),
-                lerp(cIn[2], cOut[2], v),
-              ];
-              points.push({ x, y, z, nx, ny, nz, col });
+            const nxD = (x - CX) / LW;
+            const nyD = (y - lidCy) / LH;
+            if (Math.abs(nxD) + Math.abs(nyD) <= 1) {
+              const iu = 0.5 * (nxD + nyD);
+              const iv = 0.5 * (nxD - nyD);
+              const ribD = Math.min(Math.abs(iu), Math.abs(iv));
+              if (ribD < 0.125) {
+                const rt = 1 - ribD / 0.125;
+                gridCh[idx] = rt > 0.55 ? "0" : rt > 0.2 ? "%" : "\\";
+                gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.88 + 0.12 * rt));
+              } else {
+                const grad = 0.86 - 0.18 * nxD - 0.10 * nyD;
+                gridCh[idx] = shadeChar(grad, nxD, nyD, hv);
+                gridCol[idx] = rgbCss(sc(PAPER_TOP, grad));
+              }
+            }
+          }
+        }
+      }
+
+      function writeBowToGrid(gridCh, gridCol, untieP = 0, dyOffset = 0) {
+        const knotY = Y0 + BH - 22 + dyOffset;
+        const loopScale = clamp(1 - untieP * 1.35);
+
+        if (loopScale > 0.04) {
+          const rxOuter = 78 * loopScale;
+          const ryOuter = 38 * loopScale;
+          const minR = Math.max(0, Math.floor((knotY - 130 * loopScale) / CH) - 2);
+          const maxR = Math.min(ROWS, Math.floor((knotY + 24) / CH) + 2);
+          const minC = Math.max(0, Math.floor((CX - 185 * loopScale) / CW) - 2);
+          const maxC = Math.min(COLS, Math.floor((CX + 185 * loopScale) / CW) + 2);
+
+          for (let rr = minR; rr < maxR; rr++) {
+            const y = (rr + 0.5) * CH;
+            for (let cc = minC; cc < maxC; cc++) {
+              const x = (cc + 0.5) * CW;
+              const idx = rr * COLS + cc;
+              for (const sign of [-1, 1]) {
+                const lcx = CX + sign * 64 * loopScale;
+                const lcy = knotY - 42 * loopScale;
+                const dx = x - lcx;
+                const dy = y - lcy;
+                const ang = sign * 0.50;
+                const rxP = dx * Math.cos(ang) - dy * Math.sin(ang);
+                const ryP = dx * Math.sin(ang) + dy * Math.cos(ang);
+                const d = Math.hypot(rxP / rxOuter, ryP / ryOuter);
+                if (d >= 0.36 && d <= 1.0) {
+                  const ringT = 1 - Math.abs(d - 0.68) / 0.32;
+                  const b = 0.64 + 0.36 * ringT;
+                  gridCh[idx] = ringT > 0.72 ? "0" : ringT > 0.42 ? "\\" : ringT > 0.2 ? "%" : ":";
+                  gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, ringT), b));
+                }
+              }
+            }
+          }
+
+          const kr0 = Math.max(0, Math.floor((knotY - 16) / CH));
+          const kr1 = Math.min(ROWS, Math.floor((knotY + 14) / CH) + 1);
+          const kc0 = Math.max(0, Math.floor((CX - 20) / CW));
+          const kc1 = Math.min(COLS, Math.floor((CX + 20) / CW) + 1);
+          const ks = Math.max(0.35, loopScale);
+          for (let rr = kr0; rr < kr1; rr++) {
+            const y = (rr + 0.5) * CH;
+            for (let cc = kc0; cc < kc1; cc++) {
+              const x = (cc + 0.5) * CW;
+              const d = ((x - CX) / (16 * ks)) ** 2 + ((y - knotY) / (11 * ks)) ** 2;
+              if (d <= 1) {
+                const rt = 1 - d;
+                const idx = rr * COLS + cc;
+                gridCh[idx] = rt > 0.5 ? "0" : "%";
+                gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, 0.85), 0.78 + 0.22 * rt));
+              }
             }
           }
         }
 
-        for (let iu = 0; iu < 28; iu++) {
-          const u = (iu / 28) * Math.PI * 2;
-          for (let iv = 0; iv < 5; iv++) {
-            const v = iv / 4;
-            const rad = 0.14 * (1 - 0.5 * v);
-            points.push({
-              x: rad * Math.cos(u),
-              y: 0.35 + v * 0.45,
-              z: rad * Math.sin(u),
-              nx: Math.cos(u),
-              ny: 0.2,
-              nz: Math.sin(u),
-              col: [0.35, 0.75, 0.45],
-            });
-          }
-        }
-        return points;
-      }
-
-      function projectFlowerToGrid(flowerPts, angleY, angleX, bloom = 1) {
-        const cx = Math.floor(COLS / 2);
-        const cy = Math.floor(ROWS / 2);
-        const cosY = Math.cos(angleY);
-        const sinY = Math.sin(angleY);
-        const cosX = Math.cos(angleX);
-        const sinX = Math.sin(angleX);
-
-        let lx = -0.35, ly = -0.55, lz = 0.75;
-        const lLen = Math.hypot(lx, ly, lz);
-        lx /= lLen; ly /= lLen; lz /= lLen;
-
-        const zBuffer = new Map();
-        const scaleX = 23.0 * bloom;
-        const scaleY = 16.5 * bloom;
-
-        for (const p of flowerPts) {
-          const x1 = p.x * cosY + p.z * sinY;
-          const z1 = -p.x * sinY + p.z * cosY;
-          const y1 = p.y;
-
-          const y2 = y1 * cosX - z1 * sinX;
-          const z2 = y1 * sinX + z1 * cosX;
-          const x2 = x1;
-
-          const nx1 = p.nx * cosY + p.nz * sinY;
-          const nz1 = -p.nx * sinY + p.nz * cosY;
-          const ny2 = p.ny * cosX - nz1 * sinX;
-          const nz2 = p.ny * sinX + nz1 * cosX;
-          const nx2 = nx1;
-
-          const persp = 3.6 / (3.6 - z2);
-          const gx = Math.round(cx + x2 * scaleX * persp);
-          const gy = Math.round(cy + y2 * scaleY * persp);
-
-          if (gx >= 1 && gx < COLS - 1 && gy >= 1 && gy < ROWS - 1) {
-            const key = `${gx},${gy}`;
-            const prev = zBuffer.get(key);
-            if (!prev || z2 > prev.z) {
-              const diff = Math.max(0, nx2 * lx + ny2 * ly + nz2 * lz);
-              const bright = clamp(0.28 + 0.72 * diff);
-              const chIdx = Math.floor(bright * (DENSITY_CHARS.length - 1));
-              const ch = DENSITY_CHARS[Math.max(1, chIdx)];
-              const color = rgbCss(
-                p.col[0] * bright,
-                p.col[1] * bright,
-                p.col[2] * bright
-              );
-              zBuffer.set(key, { gx, gy, ch, color, z: z2 });
+        if (untieP > 0.02) {
+          const pull = easeInOutCubic(clamp(untieP));
+          const innerX = lerp(0, WIDTH * 0.56, smoothstep(0.72, 1.0, pull));
+          const outerX = lerp(55, WIDTH * 0.62, smoothstep(0.0, 0.68, pull));
+          if (outerX > innerX + 8) {
+            for (const sign of [-1, 1]) {
+              const xStart = CX + sign * innerX;
+              const xEnd = CX + sign * outerX;
+              const c0 = Math.max(0, Math.floor(Math.min(xStart, xEnd) / CW));
+              const c1 = Math.min(COLS, Math.floor(Math.max(xStart, xEnd) / CW) + 1);
+              for (let cc = c0; cc < c1; cc++) {
+                const x = (cc + 0.5) * CW;
+                const distC = Math.abs(x - CX);
+                const waveY = knotY + 6 - 0.025 * distC + Math.sin(distC * 0.035 - pull * 8) * 5;
+                const halfThick = 15 * (1 - 0.3 * pull);
+                const r0 = Math.max(0, Math.floor((waveY - halfThick) / CH));
+                const r1 = Math.min(ROWS, Math.floor((waveY + halfThick) / CH) + 1);
+                for (let rr = r0; rr < r1; rr++) {
+                  const y = (rr + 0.5) * CH;
+                  const rt = 1 - Math.abs(y - waveY) / Math.max(1, halfThick);
+                  if (rt > 0) {
+                    const idx = rr * COLS + cc;
+                    gridCh[idx] = rt > 0.7 ? "0" : rt > 0.4 ? "\\" : ":";
+                    gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.65 + 0.35 * rt));
+                  }
+                }
+              }
             }
           }
         }
-        return Array.from(zBuffer.values());
       }
 
-      function buildTeddyGrid() {
-        const cx = COLS / 2;
-        const cy = ROWS / 2 + 1;
+      function writeFlatPanelsToGrid(gridCh, gridCol, psi, gi, fadeBox) {
+        const sp = Math.sin(psi);
+        const cp = Math.cos(psi);
 
-        let lx = -0.35, ly = -0.5, lz = 0.8;
-        const lLen = Math.hypot(lx, ly, lz);
-        lx /= lLen; ly /= lLen; lz /= lLen;
+        const fr0 = Math.max(0, Math.floor((FCY - BH) / CH));
+        const fr1 = Math.min(ROWS, Math.floor((FCY + BH) / CH) + 1);
+        const fc0 = Math.max(0, Math.floor((CX - BW) / CW));
+        const fc1 = Math.min(COLS, Math.floor((CX + BW) / CW) + 1);
 
-        const heartCyGrid = Math.round(cy + 2.5);
-        const textMask = renderBitmapTextMask("I LOVE YOU", cx, heartCyGrid);
-        const cells = [];
+        for (let rr = fr0; rr < fr1; rr++) {
+          const y = (rr + 0.5) * CH;
+          for (let cc = fc0; cc < fc1; cc++) {
+            const x = (cc + 0.5) * CW;
+            const e = Math.abs((x - CX) / BW) + Math.abs((y - FCY) / BH);
+            if (e <= 1) {
+              const idx = rr * COLS + cc;
+              if (e > 0.92) {
+                gridCh[idx] = "#";
+                gridCol[idx] = rgbCss(sc(PAPER_TOP, 0.70 * fadeBox));
+              } else {
+                const col = mix(
+                  sc([0.32, 0.04, 0.07], 0.55 + 0.45 * gi),
+                  sc(WARM_GLOW, 0.55 * gi),
+                  Math.pow(1 - e, 1.4)
+                );
+                gridCh[idx] = e > 0.48 ? "%:-"[HS[rr][cc] % 3] : "%";
+                gridCol[idx] = rgbCss(sc(col, fadeBox));
+              }
+            }
+          }
+        }
 
-        const evalEllipsoid = (x, y, ex, ey, rx, ry) => {
-          const dx = (x - ex) / rx;
-          const dy = (y - ey) / ry;
-          const d2 = dx * dx + dy * dy;
+        for (const [[ex0, ey0], [evx, evy], [ox, oy], isFront] of PANELS) {
+          const vx = sp * ox * SHT * 0.92;
+          const vy = sp * oy * SHT * 0.55 - cp * SHT;
+          const det = evx * vy - evy * vx;
+          if (Math.abs(det) < 1e-6) continue;
+
+          const xs = [ex0, ex0 + evx, ex0 + vx, ex0 + evx + vx];
+          const ys = [ey0, ey0 + evy, ey0 + vy, ey0 + evy + vy];
+          const rMin = Math.max(0, Math.floor(Math.min(...ys) / CH));
+          const rMax = Math.min(ROWS, Math.floor(Math.max(...ys) / CH) + 1);
+          const cMin = Math.max(0, Math.floor(Math.min(...xs) / CW));
+          const cMax = Math.min(COLS, Math.floor(Math.max(...xs) / CW) + 1);
+
+          for (let rr = rMin; rr < rMax; rr++) {
+            const y = (rr + 0.5) * CH;
+            for (let cc = cMin; cc < cMax; cc++) {
+              const dx = (cc + 0.5) * CW - ex0;
+              const dy = y - ey0;
+              const u = (dx * vy - dy * vx) / det;
+              const hh = (evx * dy - evy * dx) / det;
+              if (u >= 0 && u <= 1 && hh >= 0 && hh <= 1) {
+                const idx = rr * COLS + cc;
+                const ribD = Math.abs(u - 0.5);
+                const flatFade = (1 - 0.35 * smoothstep(0.65, 1.0, sp)) * fadeBox;
+                if (isFront) {
+                  const baseP = ox < 0 ? PAPER_LEFT : PAPER_RIGHT;
+                  if (ribD < 0.13) {
+                    const rt = 1 - ribD / 0.13;
+                    gridCh[idx] = rt > 0.55 ? "0" : "%";
+                    gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), (0.72 + 0.22 * rt) * flatFade));
+                  } else {
+                    const b = (0.72 - 0.25 * (1 - hh)) * flatFade;
+                    gridCh[idx] = shadeChar(b, ox, oy, HS[rr][cc]);
+                    gridCol[idx] = rgbCss(sc(baseP, b));
+                  }
+                } else {
+                  const b = (0.38 + 0.32 * gi * (1 - hh)) * flatFade;
+                  gridCh[idx] = shadeChar(b, ox, -0.4, HS[rr][cc]);
+                  gridCol[idx] = rgbCss(sc(mix([0.48, 0.12, 0.22], PAPER_TOP, 0.45), b));
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // -------------------------------------------------------------------
+      // Sitting Plush Teddy Bear Builder
+      // -------------------------------------------------------------------
+      function renderBitmapText(text, centerC, centerR) {
+        const rows = 5;
+        const gap = 2;
+        const chars = [...text];
+        const widths = chars.map((c) => (c === " " ? 2 : BITMAP_FONT[c][0].length));
+        const totalW = widths.reduce((a, b) => a + b, 0) + gap * (chars.length - 1);
+        const startC = Math.round(centerC - totalW / 2);
+        const startR = Math.round(centerR - rows / 2);
+
+        const lit = new Set();
+        const halo = new Set();
+        let cc = startC;
+        for (let i = 0; i < chars.length; i++) {
+          const chChar = chars[i];
+          const gw = widths[i];
+          if (chChar !== " ") {
+            const g = BITMAP_FONT[chChar];
+            for (let r = 0; r < rows; r++) {
+              for (let c = 0; c < gw; c++) {
+                if (g[r][c] === "#") {
+                  const gr = startR + r;
+                  const gc = cc + c;
+                  lit.add(`${gr},${gc}`);
+                  for (let dr = -1; dr <= 1; dr++) {
+                    for (let dc = -1; dc <= 1; dc++) {
+                      halo.add(`${gr + dr},${gc + dc}`);
+                    }
+                  }
+                }
+              }
+            }
+          }
+          cc += gw + gap;
+        }
+        for (const k of lit) halo.delete(k);
+        return { lit, halo };
+      }
+
+      function buildTeddyCells() {
+        const centerC = COLS * 0.5;
+        const centerR = ROWS * 0.52;
+        let lx = -0.28, ly = -0.42, lz = 0.86;
+        const ll = Math.hypot(lx, ly, lz);
+        lx /= ll; ly /= ll; lz /= ll;
+
+        const heartRCenter = Math.round(centerR + 3.0);
+        const { lit: textLit, halo: textHalo } = renderBitmapText("I LOVE YOU", centerC, heartRCenter);
+
+        const ellipsoid = (x, y, ex, ey, rx, ry, rot = 0) => {
+          let dx = x - ex;
+          let dy = y - ey;
+          if (rot !== 0) {
+            const ca = Math.cos(rot), sa = Math.sin(rot);
+            const ndx = dx * ca + dy * sa;
+            const ndy = -dx * sa + dy * ca;
+            dx = ndx; dy = ndy;
+          }
+          let nx = dx / rx;
+          let ny = dy / ry;
+          const d2 = nx * nx + ny * ny;
           if (d2 >= 1) return null;
-          const dz = Math.sqrt(1 - d2);
-          return [dx, dy, dz, dz];
+          const nz = Math.sqrt(1 - d2);
+          if (rot !== 0) {
+            const ca = Math.cos(-rot), sa = Math.sin(-rot);
+            const rnx = nx * ca + ny * sa;
+            const rny = -nx * sa + ny * ca;
+            nx = rnx; ny = rny;
+          }
+          return [nx, ny, nz];
         };
 
-        for (let gy = 2; gy < ROWS - 2; gy++) {
-          for (let gx = 2; gx < COLS - 2; gx++) {
-            const x = (gx - cx) / 24.0;
-            const y = (gy - cy) / 16.0;
+        const cells = [];
+        for (let rr = 3; rr < ROWS - 2; rr++) {
+          for (let cc = 4; cc < COLS - 4; cc++) {
+            const x = (cc - centerC) / 38.0;
+            const y = (rr - centerR) / 22.0;
+            const hv = HS[rr][cc];
 
             let bestZ = -999;
-            let bestPart = null;
-            let bestN = [0, 0, 1];
+            let part = null;
+            let norm = [0, 0, 1];
 
             // 1. Ears
-            for (const sign of [-1, 1]) {
-              const res = evalEllipsoid(x, y, sign * 0.62, -0.98, 0.29, 0.28);
-              if (res) {
-                const zWorld = res[3] * 0.25 - 0.15;
-                if (zWorld > bestZ) {
-                  bestZ = zWorld;
-                  bestN = [res[0], res[1], res[2]];
-                  const inner = evalEllipsoid(x, y, sign * 0.61, -0.97, 0.16, 0.15);
-                  bestPart = inner ? "pink" : "fur";
+            for (const s of [-1, 1]) {
+              const e = ellipsoid(x, y, s * 0.52, -0.89, 0.22, 0.145);
+              if (e) {
+                const zw = e[2] * 0.25 - 0.12;
+                if (zw > bestZ) {
+                  bestZ = zw;
+                  norm = e;
+                  const inn = ellipsoid(x, y, s * 0.51, -0.88, 0.11, 0.075);
+                  part = inn ? "inner_ear" : "head_fur";
                 }
               }
             }
 
             // 2. Torso
             {
-              const res = evalEllipsoid(x, y, 0, 0.42, 0.88, 0.72);
-              if (res) {
-                const zWorld = res[3] * 0.65;
-                if (zWorld > bestZ) {
-                  bestZ = zWorld;
-                  bestN = [res[0], res[1], res[2]];
-                  bestPart = "fur";
+              const tUp = ellipsoid(x, y, 0, 0.02, 0.76, 0.58);
+              if (tUp) {
+                const zw = tUp[2] * 0.56;
+                if (zw > bestZ) {
+                  bestZ = zw;
+                  norm = tUp;
+                  part = y < -0.04 ? "sweater" : "belly_fur";
                 }
               }
             }
 
-            // 3. Head + Face
+            // 3. Chubby legs
+            for (const s of [-1, 1]) {
+              const leg = ellipsoid(x, y, s * 0.40, 0.56, 0.44, 0.34, s * 0.25);
+              if (leg) {
+                const zw = leg[2] * 0.52 + 0.08;
+                if (zw > bestZ) {
+                  bestZ = zw;
+                  norm = leg;
+                  part = "belly_fur";
+                }
+              }
+            }
+
+            // 4. Outstretched cozy arms
+            for (const s of [-1, 1]) {
+              const arm = ellipsoid(x, y, s * 0.80, 0.13, 0.50, 0.19, s * 0.34);
+              if (arm) {
+                const zw = arm[2] * 0.44 + 0.16;
+                if (zw > bestZ) {
+                  bestZ = zw;
+                  norm = arm;
+                  part = Math.abs(x) > 0.88 || y > 0.20 ? "arm_warm" : "sweater";
+                }
+              }
+            }
+
+            // 5. Head & Face
             {
-              const res = evalEllipsoid(x, y, 0, -0.58, 0.76, 0.56);
-              if (res) {
-                const zWorld = res[3] * 0.68 + 0.08;
-                if (zWorld > bestZ) {
-                  bestZ = zWorld;
-                  bestN = [res[0], res[1], res[2]];
-                  bestPart = "fur";
+              const hd = ellipsoid(x, y, 0, -0.56, 0.74, 0.39);
+              if (hd) {
+                const zw = hd[2] * 0.65 + 0.18;
+                if (zw > bestZ) {
+                  bestZ = zw;
+                  norm = hd;
+                  part = "head_fur";
 
-                  const muz = evalEllipsoid(x, y, 0, -0.42, 0.30, 0.20);
-                  if (muz) {
-                    bestPart = "muzzle";
-                    bestN = [muz[0], muz[1], muz[2]];
+                  const muz = ellipsoid(x, y, 0, -0.44, 0.26, 0.145);
+                  if (muz) { part = "muzzle"; norm = muz; }
+
+                  const nose = ellipsoid(x, y, 0, -0.49, 0.068, 0.036);
+                  if (nose) { part = "nose"; norm = nose; }
+
+                  if (Math.abs(x) < 0.13 && y >= -0.40 && y <= -0.34) {
+                    const smileY = -0.385 + 0.85 * x * x;
+                    if (Math.abs(y - smileY) < 0.024) part = "smile";
                   }
 
-                  const nose = evalEllipsoid(x, y, 0, -0.49, 0.11, 0.075);
-                  if (nose) {
-                    bestPart = "pink";
-                    bestN = [nose[0], nose[1], nose[2]];
-                  }
-
-                  for (const sign of [-1, 1]) {
-                    const eye = evalEllipsoid(x, y, sign * 0.28, -0.66, 0.085, 0.085);
-                    if (eye) {
-                      bestPart = "eye";
-                      bestN = [eye[0], eye[1], eye[2]];
+                  for (const s of [-1, 1]) {
+                    const eo = ellipsoid(x, y, s * 0.21, -0.56, 0.068, 0.056);
+                    if (eo) {
+                      const es = ellipsoid(x, y, s * 0.205, -0.565, 0.040, 0.035);
+                      part = es ? "eye_white" : "eye_dark";
+                      norm = eo;
                     }
                   }
                 }
               }
             }
 
-            // 4. Legs / Feet
-            for (const sign of [-1, 1]) {
-              const res = evalEllipsoid(x, y, sign * 0.56, 1.02, 0.36, 0.25);
-              if (res) {
-                const zWorld = res[3] * 0.45 + 0.22;
-                if (zWorld > bestZ) {
-                  bestZ = zWorld;
-                  bestN = [res[0], res[1], res[2]];
-                  const pad = evalEllipsoid(x, y, sign * 0.56, 1.05, 0.22, 0.14);
-                  bestPart = pad ? "paw" : "fur";
+            // 6. Wide forward-facing oval footpads
+            for (const s of [-1, 1]) {
+              const sole = ellipsoid(x, y, s * 0.55, 0.88, 0.48, 0.175, s * 0.10);
+              if (sole) {
+                const zw = sole[2] * 0.50 + 0.45;
+                if (zw > bestZ) {
+                  bestZ = zw;
+                  norm = sole;
+                  const pIn = ellipsoid(x, y, s * 0.55, 0.89, 0.31, 0.105, s * 0.10);
+                  const pGr = ellipsoid(x, y, s * 0.55, 0.885, 0.36, 0.125, s * 0.10);
+                  part = pIn ? "sole_white" : pGr ? "sole_groove" : "sole_pink";
                 }
               }
             }
 
-            // 5. Arms
-            for (const sign of [-1, 1]) {
-              const ax = x - sign * 0.76;
-              const ay = y - 0.14;
-              const ang = sign * 0.45;
-              const rxRot = ax * Math.cos(ang) - ay * Math.sin(ang);
-              const ryRot = ax * Math.sin(ang) + ay * Math.cos(ang);
-              const d2 = (rxRot / 0.30) ** 2 + (ryRot / 0.36) ** 2;
-              if (d2 < 1) {
-                const dz = Math.sqrt(1 - d2);
-                const zWorld = dz * 0.42 + 0.34;
-                if (zWorld > bestZ) {
-                  bestZ = zWorld;
-                  bestN = [rxRot / 0.30, ryRot / 0.36, dz];
-                  bestPart = "fur";
-                }
-              }
-            }
-
-            // 6. Big Red Heart
+            // 7. Center Glowing Red Heart with "I LOVE YOU"
             {
-              const hx = x / 0.88;
-              const hy = -(y - 0.30) / 0.68;
-              const heartVal = (hx * hx + hy * hy - 1) ** 3 - hx * hx * hy ** 3;
-              if (heartVal <= 0) {
-                const distIn = clamp(-heartVal * 0.65, 0, 1);
-                const hz = Math.sqrt(distIn);
-                const zWorld = hz * 0.45 + 0.58;
-                if (zWorld > bestZ) {
-                  bestZ = zWorld;
-                  bestN = [hx * 0.5, -hy * 0.5, hz];
-                  bestPart = "heart";
+              const hx = x / 0.70;
+              const hy = -(y - 0.14) / 0.46;
+              const hVal = (hx * hx + hy * hy - 1) ** 3 - hx * hx * hy ** 3;
+              if (hVal <= 0) {
+                const hz = Math.sqrt(clamp(-hVal * 0.75));
+                const zw = hz * 0.48 + 0.65;
+                if (zw > bestZ) {
+                  bestZ = zw;
+                  norm = [hx * 0.55, -hy * 0.55, hz];
+                  part = "heart";
                 }
               }
             }
 
-            if (!bestPart) continue;
+            if (!part) continue;
 
-            if (bestPart === "heart" && textMask.has(`${gx},${gy}`)) {
-              cells.push({
-                gx,
-                gy,
-                ch: "@",
-                color: "#ffffff",
-                role: "text",
-              });
-              continue;
-            }
-
-            let [nx, ny, nz] = bestN;
-            const nLen = Math.hypot(nx, ny, nz) || 1;
-            nx /= nLen; ny /= nLen; nz /= nLen;
+            let [nx, ny, nz] = norm;
+            const nl = Math.hypot(nx, ny, nz) || 1;
+            nx /= nl; ny /= nl; nz /= nl;
             const diff = Math.max(0, nx * lx + ny * ly + nz * lz);
+            const rim = (1 - nz) ** 2;
             const bright = clamp(0.24 + 0.76 * diff);
 
-            let color, ch;
-            if (bestPart === "fur") {
-              color = rgbCss(
-                (0.58 + 0.40 * bright) * bright,
-                (0.72 + 0.27 * bright) * bright,
-                (0.90 + 0.10 * bright) * bright
-              );
-              ch = DENSITY_CHARS[Math.max(2, Math.floor(bright * (DENSITY_CHARS.length - 1)))];
-            } else if (bestPart === "muzzle") {
-              color = rgbCss(0.95 * bright, 0.96 * bright, 1.0 * bright);
-              ch = DENSITY_CHARS[Math.max(3, Math.floor(bright * (DENSITY_CHARS.length - 1)))];
-            } else if (bestPart === "pink") {
-              color = rgbCss(1.0 * bright, 0.46 * bright, 0.56 * bright);
-              ch = DENSITY_CHARS[Math.max(4, Math.floor(bright * (DENSITY_CHARS.length - 1)))];
-            } else if (bestPart === "paw") {
-              color = rgbCss(0.88 * bright, 0.48 * bright, 0.52 * bright);
-              ch = DENSITY_CHARS[Math.max(3, Math.floor(bright * (DENSITY_CHARS.length - 1)))];
-            } else if (bestPart === "eye") {
-              color = bright < 0.78 ? "#1a1a2e" : "#ffffff";
-              ch = bright < 0.78 ? "@" : "*";
-            } else if (bestPart === "heart") {
-              color = rgbCss(
-                (0.85 + 0.15 * bright) * bright,
-                (0.08 + 0.14 * bright) * bright,
-                (0.12 + 0.14 * bright) * bright
-              );
-              ch = DENSITY_CHARS[Math.max(4, Math.floor(bright * (DENSITY_CHARS.length - 1)))];
+            let ch, col;
+            const key = `${rr},${cc}`;
+            if (part === "heart") {
+              if (textLit.has(key)) {
+                ch = "0"; col = [1, 1, 1];
+              } else if (textHalo.has(key)) {
+                ch = ":"; col = [0.62, 0.10, 0.12];
+              } else {
+                const hb = clamp(0.38 + 0.62 * diff);
+                col = sc([0.94, 0.18, 0.22], hb);
+                ch = shadeChar(hb, nx, ny, hv);
+              }
+            } else if (part === "head_fur") {
+              const base = mix([0.46, 0.54, 0.90], [0.82, 0.87, 1.00], Math.pow(diff, 1.3));
+              col = sc(base, 0.32 + 0.68 * bright);
+              ch = shadeChar(bright * 0.92, nx, ny, hv);
+            } else if (part === "inner_ear") {
+              col = sc([0.88, 0.44, 0.56], 0.45 + 0.55 * bright);
+              ch = shadeChar(bright * 0.8, nx, ny, hv);
+            } else if (part === "muzzle") {
+              col = sc([0.92, 0.95, 1.00], 0.55 + 0.45 * bright);
+              ch = bright > 0.65 ? "0%@"[hv % 3] : shadeChar(bright, nx, ny, hv);
+            } else if (part === "nose") {
+              col = [0.18, 0.08, 0.12]; ch = ":";
+            } else if (part === "smile") {
+              col = [0.86, 0.34, 0.40]; ch = "%";
+            } else if (part === "eye_white") {
+              col = [1, 1, 1]; ch = "0";
+            } else if (part === "eye_dark") {
+              col = [0.08, 0.10, 0.18]; ch = ":";
+            } else if (part === "sweater") {
+              const sm = smoothstep(0.38, 0.72, Math.abs(x));
+              const base = mix([0.88, 0.32, 0.34], [0.50, 0.60, 0.95], sm);
+              col = sc(base, 0.34 + 0.66 * bright);
+              ch = shadeChar(bright * 0.9, nx, ny, hv);
+            } else if (part === "arm_warm") {
+              col = sc([0.86, 0.38, 0.44], 0.36 + 0.64 * bright);
+              ch = shadeChar(bright * 0.85, nx, ny, hv);
+            } else if (part === "belly_fur") {
+              const et = smoothstep(0.15, 0.75, rim + Math.abs(x) * 0.45);
+              const base = mix([0.92, 0.96, 1.00], [0.48, 0.58, 0.94], et);
+              col = sc(base, 0.34 + 0.66 * bright);
+              ch = shadeChar(bright, nx, ny, hv);
+            } else if (part === "sole_pink") {
+              col = sc([0.90, 0.40, 0.54], 0.45 + 0.55 * bright);
+              ch = shadeChar(bright * 0.88, nx, ny, hv);
+            } else if (part === "sole_groove") {
+              col = [0.20, 0.10, 0.16]; ch = ":";
+            } else if (part === "sole_white") {
+              col = sc([0.92, 0.96, 1.00], 0.68 + 0.32 * bright);
+              ch = "0%@"[hv % 3];
             }
 
-            cells.push({ gx, gy, ch, color, role: bestPart });
+            cells.push({ rr, cc, ch, col, css: rgbCss(col), part });
           }
         }
         return cells;
       }
 
-      // ---------------------------------------------------------------------
-      // Canvas Setup & Animation Loop
-      // ---------------------------------------------------------------------
+      // -------------------------------------------------------------------
+      // Initialize Scene & Canvas Loop
+      // -------------------------------------------------------------------
+      const closedBody = buildClosedBoxBody();
+      const teddyList = buildTeddyCells();
+
+      const teddyParticles = teddyList.map((cell) => {
+        const tx = (cell.cc + 0.5) * CW;
+        const ty = (cell.rr + 0.5) * CH;
+        const hNorm = clamp((56 - cell.rr) / 48.0);
+        const ang = randRange(0, Math.PI * 2);
+        const sx = CX + Math.cos(ang) * BW * 0.48 * rand();
+        const sy = FCY - 25 + Math.sin(ang) * BH * 0.45 * rand();
+        const bx = lerp(sx, tx, 0.65) + randRange(-95, 95);
+        const by = Math.min(sy - randRange(60, 260), ty + randRange(-50, 50));
+        return {
+          ...cell,
+          tx, ty, sx, sy, bx, by, hNorm,
+          jitter: randRange(0, 0.16),
+          sparkCol: randChoice(SPARKLE_PALETTE),
+          sparkCh: randChoice(["0", "%", "@", "*", "=", "/", "\\", "+"]),
+        };
+      });
+
+      const confetti = Array.from({ length: 195 }, () => ({
+        x: CX + randRange(-390, 390),
+        y: randRange(350, 745),
+        phase: randRange(0, 6.28),
+        col: randChoice(SPARKLE_PALETTE),
+        ch: randChoice(["0", "=", "*", "/", "\\", "%", "+", ":"]),
+      }));
+
+      const stars = Array.from({ length: 55 }, () => ({
+        r: Math.floor(randRange(1, ROWS - 1)),
+        c: Math.floor(randRange(1, COLS - 1)),
+        phase: randRange(0, 6.28),
+        speed: randRange(1.5, 3.8),
+        ch: randChoice([".", ":", "*"]),
+      }));
+
       const canvas = document.getElementById("scene");
       const ctx = canvas.getContext("2d");
+      const hintEl = document.getElementById("hint");
 
       function resize() {
         const dpr = window.devicePixelRatio || 1;
-        const scale = Math.min(window.innerWidth / BASE_W, window.innerHeight / BASE_H);
-        const cssW = Math.floor(BASE_W * scale);
-        const cssH = Math.floor(BASE_H * scale);
-        canvas.style.width = `${cssW}px`;
-        canvas.style.height = `${cssH}px`;
-        canvas.width = Math.floor(BASE_W * dpr);
-        canvas.height = Math.floor(BASE_H * dpr);
+        const scale = Math.min(window.innerWidth / WIDTH, window.innerHeight / HEIGHT);
+        canvas.style.width = `${Math.floor(WIDTH * scale)}px`;
+        canvas.style.height = `${Math.floor(HEIGHT * scale)}px`;
+        canvas.width = Math.floor(WIDTH * dpr);
+        canvas.height = Math.floor(HEIGHT * dpr);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.font = "bold 11px Consolas, 'Courier New', monospace";
+        ctx.font = "bold 10.5px Consolas, 'Courier New', monospace";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
       }
       window.addEventListener("resize", resize);
       resize();
 
-      const flowerPts = buildFlowerPoints();
-      const teddyCells = buildTeddyGrid();
-
-      const stars = Array.from({ length: 100 }, () => ({
-        x: Math.random() * (BASE_W - 30) + 15,
-        y: Math.random() * (BASE_H - 30) + 15,
-        phase: Math.random() * Math.PI * 2,
-        speed: 1.5 + Math.random() * 2.5,
-        ch: [".", "+", "*"][Math.floor(Math.random() * 3)],
-      }));
-
-      const particles = teddyCells.map((cell) => ({
-        tx: cell.gx * CELL_W + CELL_W / 2,
-        ty: cell.gy * CELL_H + CELL_H / 2,
-        tchar: cell.ch,
-        tcolor: cell.color,
-        role: cell.role,
-        sx: BASE_W / 2,
-        sy: BASE_H / 2,
-        ex: BASE_W / 2,
-        ey: BASE_H / 2,
-        schar: "*",
-        scolor: "#ff88aa",
-      }));
+      const gridCh = new Array(ROWS * COLS);
+      const gridCol = new Array(ROWS * COLS);
 
       let startTime = performance.now();
-      let explosionPrepared = false;
+      let openStartTime = null;
 
-      function prepareExplosion(flowerGrid) {
-        const shuffled = [...flowerGrid];
-        for (let i = shuffled.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      function handleAction() {
+        const now = performance.now();
+        if (openStartTime === null) {
+          openStartTime = now;
+          hintEl.textContent = "";
+        } else if ((now - openStartTime) / 1000 > 3.8) {
+          openStartTime = null;
+          startTime = now;
+          hintEl.textContent = "Click the gift box to open";
         }
-        const cx = BASE_W / 2;
-        const cy = BASE_H / 2;
-
-        particles.forEach((p, i) => {
-          let sx, sy;
-          if (i < shuffled.length) {
-            const f = shuffled[i];
-            sx = f.gx * CELL_W + CELL_W / 2;
-            sy = f.gy * CELL_H + CELL_H / 2;
-            p.schar = f.ch;
-            p.scolor = f.color;
-          } else {
-            const ang = Math.random() * Math.PI * 2;
-            const rad = 10 + Math.random() * 80;
-            sx = cx + Math.cos(ang) * rad;
-            sy = cy + Math.sin(ang) * rad;
-            p.schar = [".", "*", "+", ":"][Math.floor(Math.random() * 4)];
-            p.scolor = "#ff99bb";
-          }
-          p.sx = sx;
-          p.sy = sy;
-
-          const dx = sx - cx;
-          const dy = sy - cy;
-          const speed = 140 + Math.random() * 220;
-          const baseAng = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.9;
-          p.ex = sx + Math.cos(baseAng) * speed;
-          p.ey = sy + Math.sin(baseAng) * speed;
-        });
-        explosionPrepared = true;
       }
 
-      function restart() {
-        startTime = performance.now();
-        explosionPrepared = false;
-      }
-
-      canvas.addEventListener("click", restart);
+      canvas.addEventListener("click", handleAction);
       window.addEventListener("keydown", (e) => {
-        if (e.code === "Space" || e.key === "r" || e.key === "R") {
+        if (e.code === "Space" || e.key === "Enter" || e.key === "r" || e.key === "R") {
           e.preventDefault();
-          restart();
+          handleAction();
         }
       });
 
       function frame(now) {
         const t = (now - startTime) / 1000;
+        const openT = openStartTime !== null ? (now - openStartTime) / 1000 : null;
 
-        ctx.fillStyle = "#000000";
-        ctx.fillRect(0, 0, BASE_W, BASE_H);
+        gridCh.fill("");
 
-        // Twinkling stars
+        // 1. Twinkling background stars
         for (const s of stars) {
           const tw = 0.5 + 0.5 * Math.sin(t * s.speed + s.phase);
-          const v = Math.round(60 + 185 * tw);
-          ctx.fillStyle = `rgb(${v},${v},${Math.min(255, v + 15)})`;
-          ctx.fillText(s.ch, s.x, s.y);
+          if (tw > 0.25) {
+            const v = 0.25 + 0.70 * tw;
+            const idx = s.r * COLS + s.c;
+            gridCh[idx] = s.ch;
+            gridCol[idx] = rgbCss([v, v, Math.min(1, v + 0.08)]);
+          }
         }
 
-        const T_FLOWER_END = 3.2;
-        const T_EXPLODE_END = 4.3;
-        const T_ASSEMBLE_END = 6.2;
-
-        if (t < T_FLOWER_END) {
-          const bloom = easeOutCubic(clamp(t / 1.1));
-          const angleY = t * 1.15;
-          const angleX = 0.55 + 0.15 * Math.sin(t * 1.4);
-          const flowerGrid = projectFlowerToGrid(flowerPts, angleY, angleX, bloom);
-          for (const f of flowerGrid) {
-            const px = f.gx * CELL_W + CELL_W / 2;
-            const py = f.gy * CELL_H + CELL_H / 2;
-            ctx.fillStyle = f.color;
-            ctx.fillText(f.ch, px, py);
-          }
-        } else if (t < T_EXPLODE_END) {
-          if (!explosionPrepared) {
-            const flowerGrid = projectFlowerToGrid(
-              flowerPts,
-              T_FLOWER_END * 1.15,
-              0.55 + 0.15 * Math.sin(T_FLOWER_END * 1.4),
-              1.0
-            );
-            prepareExplosion(flowerGrid);
-          }
-          const u = easeOutCubic((t - T_FLOWER_END) / (T_EXPLODE_END - T_FLOWER_END));
-          const scatterChars = ["*", "+", ".", ":", "#"];
-          for (let i = 0; i < particles.length; i++) {
-            const p = particles[i];
-            const px = lerp(p.sx, p.ex, u);
-            const py = lerp(p.sy, p.ey, u);
-            ctx.fillStyle = p.scolor;
-            ctx.fillText(u < 0.5 ? p.schar : scatterChars[i % scatterChars.length], px, py);
-          }
-        } else if (t < T_ASSEMBLE_END) {
-          if (!explosionPrepared) {
-            prepareExplosion(projectFlowerToGrid(flowerPts, 3.6, 0.55, 1.0));
-          }
-          const u = easeInOutCubic(
-            clamp((t - T_EXPLODE_END) / (T_ASSEMBLE_END - T_EXPLODE_END))
-          );
-          const swirl = Math.sin(u * Math.PI) * 35;
-          for (let i = 0; i < particles.length; i++) {
-            const p = particles[i];
-            const px =
-              lerp(p.ex, p.tx, u) + Math.cos(u * 5 + i * 0.13) * swirl * (1 - u);
-            const py =
-              lerp(p.ey, p.ty, u) + Math.sin(u * 5 + i * 0.13) * swirl * (1 - u);
-            ctx.fillStyle = u > 0.65 ? p.tcolor : p.scolor;
-            ctx.fillText(u > 0.65 ? p.tchar : p.schar, px, py);
-          }
-        } else {
-          const idleT = t - T_ASSEMBLE_END;
-          const breathY = Math.sin(idleT * 2.0) * 2.5;
-          const heartPulse = 1 + 0.035 * Math.sin(idleT * 4.5);
-          const cx = BASE_W / 2;
-          const cy = BASE_H / 2 + 40;
-
-          for (const p of particles) {
-            let px = p.tx;
-            let py = p.ty + breathY;
-            if (p.role === "heart" || p.role === "text") {
-              px = cx + (px - cx) * heartPulse;
-              py = cy + (py - cy) * heartPulse;
+        if (openT === null) {
+          const bobR = Math.round(Math.sin(t * 2.2) * 0.4);
+          for (const cell of closedBody) {
+            const nr = cell.rr + bobR;
+            if (nr >= 0 && nr < ROWS) {
+              const idx = nr * COLS + cell.cc;
+              gridCh[idx] = cell.ch;
+              gridCol[idx] = cell.css;
             }
-            ctx.fillStyle = p.tcolor;
-            ctx.fillText(p.tchar, px, py);
+          }
+          writeLidToGrid(gridCh, gridCol, bobR * CH);
+          writeBowToGrid(gridCh, gridCol, 0, bobR * CH);
+        } else {
+          if (openT < 1.55) {
+            for (const cell of closedBody) {
+              const idx = cell.rr * COLS + cell.cc;
+              gridCh[idx] = cell.ch;
+              gridCol[idx] = cell.css;
+            }
+            const lidP = smoothstep(0.98, 1.55, openT);
+            const lidDy = -easeInCubic(lidP) * 420;
+            if (lidP < 0.98) {
+              writeLidToGrid(gridCh, gridCol, lidDy);
+            }
+            const untieP = clamp(openT / 1.12);
+            if (untieP < 1.0) {
+              writeBowToGrid(gridCh, gridCol, untieP, lidDy * 0.25);
+            }
+          } else if (openT < 2.95) {
+            const unfoldU = easeInOutCubic(clamp((openT - 1.55) / 0.95));
+            const psi = unfoldU * Math.PI * 0.5;
+            const gi = smoothstep(1.55, 2.05, openT) * (1 - 0.5 * smoothstep(2.4, 2.95, openT));
+            const fadeBox = 1 - smoothstep(2.35, 2.95, openT);
+            writeFlatPanelsToGrid(gridCh, gridCol, psi, gi, fadeBox);
+
+            const ringU = (openT - 1.65) / 0.75;
+            if (ringU > 0 && ringU < 1) {
+              const ringRx = 70 + ringU * 340;
+              const ringRy = 28 + ringU * 135;
+              const ringCss = rgbCss(sc([0.85, 0.80, 0.95], (1 - ringU) * 0.75));
+              for (let i = 0; i < 64; i++) {
+                const ang = (i / 64) * Math.PI * 2;
+                const rc = Math.floor((CX + Math.cos(ang) * ringRx) / CW);
+                const rr = Math.floor((FCY - 40 + Math.sin(ang) * ringRy) / CH);
+                if (rr >= 0 && rr < ROWS && rc >= 0 && rc < COLS) {
+                  const idx = rr * COLS + rc;
+                  gridCh[idx] = "o";
+                  gridCol[idx] = ringCss;
+                }
+              }
+            }
+          }
+
+          if (openT >= 1.65) {
+            const confAlpha = smoothstep(2.1, 2.9, openT);
+            if (confAlpha > 0.02) {
+              for (const cf of confetti) {
+                const tw = 0.45 + 0.55 * Math.sin(t * 3.8 + cf.phase);
+                const cxP = cf.x + Math.sin(t * 0.9 + cf.phase) * 14;
+                const cyP = cf.y + Math.cos(t * 0.8 + cf.phase) * 9;
+                const cc = Math.floor(cxP / CW);
+                const rr = Math.floor(cyP / CH);
+                if (rr >= 1 && rr < ROWS - 1 && cc >= 1 && cc < COLS - 1) {
+                  const idx = rr * COLS + cc;
+                  gridCh[idx] = cf.ch;
+                  gridCol[idx] = rgbCss(sc(cf.col, confAlpha * tw * 0.88));
+                }
+              }
+            }
+
+            const idleT = Math.max(0, openT - 3.65);
+            const breathR = openT >= 3.65 ? Math.sin(idleT * 2.2) * 0.45 : 0;
+            const heartPulse = openT >= 3.65 ? 1 + 0.045 * Math.sin(idleT * 4.8) : 1;
+
+            for (let i = 0; i < teddyParticles.length; i++) {
+              const p = teddyParticles[i];
+              const startDelay = 1.65 + p.hNorm * 0.48 + p.jitter;
+              const u = clamp((openT - startDelay) / 1.15);
+              if (u <= 0) continue;
+
+              if (u < 1) {
+                const eu = easeOutCubic(u);
+                const om = 1 - eu;
+                const px = om * om * p.sx + 2 * om * eu * p.bx + eu * eu * p.tx;
+                const py = om * om * p.sy + 2 * om * eu * p.by + eu * eu * p.ty;
+                const rr = Math.floor(py / CH);
+                const cc = Math.floor(px / CW);
+                if (rr >= 0 && rr < ROWS && cc >= 0 && cc < COLS) {
+                  const idx = rr * COLS + cc;
+                  if (eu < 0.72) {
+                    const col = mix(p.sparkCol, p.col, smoothstep(0.35, 0.72, eu));
+                    gridCh[idx] = p.sparkCh;
+                    gridCol[idx] = rgbCss(col);
+                  } else {
+                    gridCh[idx] = p.ch;
+                    gridCol[idx] = p.css;
+                  }
+                }
+              } else {
+                let tx = p.tx;
+                let ty = p.ty + breathR * CH;
+                if (p.part === "heart" && heartPulse !== 1) {
+                  const hcy = (ROWS * 0.52 + 3.0) * CH;
+                  tx = CX + (tx - CX) * heartPulse;
+                  ty = hcy + (ty - hcy) * heartPulse;
+                }
+                const rr = Math.floor(ty / CH);
+                const cc = Math.floor(tx / CW);
+                if (rr >= 0 && rr < ROWS && cc >= 0 && cc < COLS) {
+                  const idx = rr * COLS + cc;
+                  gridCh[idx] = p.ch;
+                  gridCol[idx] = p.css;
+                }
+              }
+            }
+
+            if (openT > 3.9 && !hintEl.textContent) {
+              hintEl.textContent = "Click or press Space to replay";
+            }
+          }
+        }
+
+        // Render full high-density ASCII grid
+        ctx.fillStyle = "#000000";
+        ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+        let lastStyle = "";
+        for (let rr = 0; rr < ROWS; rr++) {
+          const py = (rr + 0.5) * CH;
+          const rowOff = rr * COLS;
+          for (let cc = 0; cc < COLS; cc++) {
+            const idx = rowOff + cc;
+            const ch = gridCh[idx];
+            if (ch) {
+              const st = gridCol[idx];
+              if (st !== lastStyle) {
+                ctx.fillStyle = st;
+                lastStyle = st;
+              }
+              ctx.fillText(ch, (cc + 0.5) * CW, py);
+            }
           }
         }
 

@@ -3,441 +3,879 @@ import random
 import time
 import tkinter as tk
 
-
 # ---------------------------------------------------------------------------
-# Configuration
+# High-density ASCII Grid Configuration (matches video proportions & density)
 # ---------------------------------------------------------------------------
-WIDTH = 900
-HEIGHT = 720
+CW = 6
+CH = 12
+COLS = 136
+ROWS = 64
+WIDTH = COLS * CW   # 816
+HEIGHT = ROWS * CH  # 768
+CX = WIDTH * 0.5
 BG_COLOR = "#000000"
 FONT_FAMILY = "Consolas"
-FONT_SIZE = 10
-CELL_W = 10
-CELL_H = 14
-FPS_DELAY_MS = 30  # ~33 FPS
+FONT_SIZE = 9
+FPS_DELAY_MS = 28
 
-DENSITY_CHARS = " .:-=+*#%@"
+# Box isometric dimensions (in pixels)
+BW = 152.0          # half-width of box body
+BH = 52.0           # isometric diamond half-depth
+SHT = 148.0         # vertical wall height
+LW = 166.0          # overhanging lid half-width
+LH = 57.0           # overhanging lid diamond half-depth
+LHT = 36.0          # lid rim height
+Y0 = 246.0          # top corner Y of box body (lid sits around Y0)
+FCY = Y0 + BH + SHT # center Y of floor diamond
 
-# 3x5 bitmap font for "I LOVE YOU" inside the heart
-BITMAP_FONT = {
-    "I": [
-        "#",
-        "#",
-        "#",
-        "#",
-        "#",
-    ],
-    "L": [
-        "#  ",
-        "#  ",
-        "#  ",
-        "#  ",
-        "###",
-    ],
-    "O": [
-        "###",
-        "# #",
-        "# #",
-        "# #",
-        "###",
-    ],
-    "V": [
-        "# #",
-        "# #",
-        "# #",
-        " # ",
-        " # ",
-    ],
-    "E": [
-        "###",
-        "#  ",
-        "###",
-        "#  ",
-        "###",
-    ],
-    "Y": [
-        "# #",
-        "# #",
-        " # ",
-        " # ",
-        " # ",
-    ],
-    "U": [
-        "# #",
-        "# #",
-        "# #",
-        "# #",
-        "###",
-    ],
-    " ": [
-        " ",
-        " ",
-        " ",
-        " ",
-        " ",
-    ],
-}
-
-
-def clamp(val, lo=0.0, hi=1.0):
-    return max(lo, min(hi, val))
-
-
-def rgb_hex(r, g, b):
-    return f"#{int(clamp(r) * 255):02x}{int(clamp(g) * 255):02x}{int(clamp(b) * 255):02x}"
+# Color helpers
+def clamp(v, lo=0.0, hi=1.0):
+    return lo if v < lo else (hi if v > hi else v)
 
 
 def lerp(a, b, t):
     return a + (b - a) * t
 
 
-def ease_in_out_cubic(t):
-    if t < 0.5:
-        return 4.0 * t * t * t
-    return 1.0 - pow(-2.0 * t + 2.0, 3) / 2.0
+def smoothstep(e0, e1, x):
+    t = clamp((x - e0) / (e1 - e0) if e1 != e0 else 0.0)
+    return t * t * (3.0 - 2.0 * t)
 
 
 def ease_out_cubic(t):
-    return 1.0 - pow(1.0 - t, 3)
+    t = clamp(t)
+    return 1.0 - (1.0 - t) ** 3
 
 
-def render_bitmap_text_mask(text, center_gx, center_gy):
-    """Return a set of (gx, gy) grid coordinates for a crisp bitmap message."""
+def ease_in_cubic(t):
+    t = clamp(t)
+    return t * t * t
+
+
+def ease_in_out_cubic(t):
+    t = clamp(t)
+    return 4.0 * t * t * t if t < 0.5 else 1.0 - ((-2.0 * t + 2.0) ** 3) * 0.5
+
+
+def sc(rgb, s):
+    return (clamp(rgb[0] * s), clamp(rgb[1] * s), clamp(rgb[2] * s))
+
+
+def mix(c1, c2, t):
+    return (
+        lerp(c1[0], c2[0], t),
+        lerp(c1[1], c2[1], t),
+        lerp(c1[2], c2[2], t),
+    )
+
+
+def rgb_hex(c):
+    return f"#{int(clamp(c[0]) * 255):02x}{int(clamp(c[1]) * 255):02x}{int(clamp(c[2]) * 255):02x}"
+
+
+# Deterministic hash per cell for organic ASCII texture
+HS = [
+    [((r * 73856093) ^ (c * 19349663)) & 0xFFFF for c in range(COLS)]
+    for r in range(ROWS)
+]
+
+PAPER_TOP = (0.94, 0.42, 0.58)
+PAPER_LEFT = (0.86, 0.34, 0.50)
+PAPER_RIGHT = (0.64, 0.20, 0.34)
+RIBBON_BRIGHT = (0.90, 0.95, 1.00)
+RIBBON_EDGE = (0.62, 0.76, 0.96)
+WARM_GLOW = (1.00, 0.62, 0.44)
+
+# 4 unfolding box walls — matches PANELS from reference video
+PANELS = [
+    # (edge_origin, edge_vec, outward_dir, is_front)
+    ((CX - BW, Y0 + BH + SHT), (BW, -BH), (-0.866, -0.5), False),
+    ((CX, Y0 + SHT), (BW, BH), (0.866, -0.5), False),
+    ((CX - BW, Y0 + BH + SHT), (BW, BH), (-0.866, 0.5), True),
+    ((CX, Y0 + 2.0 * BH + SHT), (BW, -BH), (0.866, 0.5), True),
+]
+
+# Crisp 5-row bitmap font for "I LOVE YOU" inside the heart
+BITMAP_FONT = {
+    "I": ["#", "#", "#", "#", "#"],
+    "L": ["#  ", "#  ", "#  ", "#  ", "###"],
+    "O": ["###", "# #", "# #", "# #", "###"],
+    "V": ["# #", "# #", "# #", " # ", " # "],
+    "E": ["###", "#  ", "###", "#  ", "###"],
+    "Y": ["# #", "# #", " # ", " # ", " # "],
+    "U": ["# #", "# #", "# #", "# #", "###"],
+    " ": [" ", " ", " ", " ", " "],
+}
+
+
+def shade_char(bright, nx=0.0, ny=0.0, hval=0, directional=True):
+    """Directional + density ASCII character selection matching reference."""
+    if bright > 0.85:
+        return "0@%"[hval % 3]
+    if bright > 0.70:
+        return "%0@"[hval % 3]
+    if bright > 0.54:
+        if directional and abs(nx) > 0.42 and (hval % 3 != 0):
+            return "\\" if nx * ny >= 0 else "/"
+        return "%#0"[hval % 3]
+    if bright > 0.38:
+        if directional and abs(nx) > 0.48 and (hval % 2 == 0):
+            return "\\" if nx * ny >= 0 else "/"
+        return "=%*"[hval % 3]
+    if bright > 0.23:
+        return "+*:"[hval % 3]
+    return ":."[hval % 2]
+
+
+# ---------------------------------------------------------------------------
+# Gift Box, Bow Untying, Lid Lift, and 4-Wall Unfolding
+# ---------------------------------------------------------------------------
+def closed_box_body_cells():
+    """Render the front-left and front-right isometric walls of the gift box."""
+    out = {}
+    top_cy = Y0 + BH
+    for rr in range(ROWS):
+        y = (rr + 0.5) * CH
+        for cc in range(COLS):
+            x = (cc + 0.5) * CW
+            hv = HS[rr][cc]
+
+            # Front-left wall: x in [CX - BW, CX]
+            if CX - BW <= x < CX:
+                u = (x - (CX - BW)) / BW  # 0 at left edge, 1 at center seam
+                y_top = (Y0 + BH) + u * BH
+                if y_top <= y <= y_top + SHT:
+                    v = (y - y_top) / SHT  # 0 at top, 1 at bottom
+                    rib_d = abs(u - 0.5)
+                    if rib_d < 0.13:
+                        rt = 1.0 - rib_d / 0.13
+                        b = (0.78 + 0.22 * rt) * (1.0 - 0.22 * v)
+                        col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), b)
+                        ch = "0%\\:"[0 if rt > 0.55 else (1 if rt > 0.25 else 2)]
+                    else:
+                        edge_fade = smoothstep(0.0, 0.06, u) * smoothstep(1.0, 0.95, u)
+                        b = (0.80 - 0.34 * v) * (0.74 + 0.26 * edge_fade)
+                        col = sc(PAPER_LEFT, b)
+                        ch = shade_char(b * 0.96, -0.3, 0.4, hv, directional=False)
+                    out[(rr, cc)] = (ch, col)
+
+            # Front-right wall: x in [CX, CX + BW]
+            elif CX <= x <= CX + BW:
+                u = (x - CX) / BW  # 0 at center seam, 1 at right edge
+                y_top = (Y0 + 2.0 * BH) - u * BH
+                if y_top <= y <= y_top + SHT:
+                    v = (y - y_top) / SHT
+                    rib_d = abs(u - 0.5)
+                    if rib_d < 0.13:
+                        rt = 1.0 - rib_d / 0.13
+                        b = (0.72 + 0.22 * rt) * (1.0 - 0.25 * v)
+                        col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), b)
+                        ch = "0%\\:"[0 if rt > 0.6 else 1]
+                    else:
+                        edge_fade = smoothstep(0.0, 0.06, u) * smoothstep(1.0, 0.94, u)
+                        b = (0.68 - 0.32 * v) * (0.72 + 0.28 * edge_fade)
+                        col = sc(PAPER_RIGHT, b)
+                        ch = shade_char(b * 0.94, 0.3, 0.4, hv, directional=False)
+                    out[(rr, cc)] = (ch, col)
+    return out
+
+
+def lid_cells(dy_offset=0.0):
+    """Render overhanging isometric lid (top diamond + 2 front rims + cross ribbon)."""
+    out = {}
+    lid_cy = Y0 + BH - 12.0 + dy_offset
+
+    min_r = max(0, int((lid_cy - LH - 4) // CH))
+    max_r = min(ROWS, int((lid_cy + LH + LHT + 6) // CH) + 1)
+    min_c = max(0, int((CX - LW - 4) // CW))
+    max_c = min(COLS, int((CX + LW + 4) // CW) + 1)
+
+    for rr in range(min_r, max_r):
+        y = (rr + 0.5) * CH
+        for cc in range(min_c, max_c):
+            x = (cc + 0.5) * CW
+            hv = HS[rr][cc]
+
+            # 1. Lid front-left & front-right vertical rims (drawn first, top diamond overwrites)
+            if CX - LW <= x < CX:
+                u = (x - (CX - LW)) / LW
+                y_edge = lid_cy + u * LH
+                if y_edge <= y <= y_edge + LHT:
+                    v = (y - y_edge) / LHT
+                    rib_d = abs(u - 0.5)
+                    if rib_d < 0.125:
+                        rt = 1.0 - rib_d / 0.125
+                        col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.90 - 0.15 * v)
+                        ch = "0%"[0 if rt > 0.5 else 1]
+                    else:
+                        b = 0.88 - 0.22 * v
+                        col = sc(PAPER_TOP, b)
+                        ch = shade_char(b, -0.5, 0.3, hv)
+                    out[(rr, cc)] = (ch, col)
+            elif CX <= x <= CX + LW:
+                u = (x - CX) / LW
+                y_edge = (lid_cy + LH) - u * LH
+                if y_edge <= y <= y_edge + LHT:
+                    v = (y - y_edge) / LHT
+                    rib_d = abs(u - 0.5)
+                    if rib_d < 0.125:
+                        rt = 1.0 - rib_d / 0.125
+                        col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.80 - 0.15 * v)
+                        ch = "0%"[0 if rt > 0.55 else 1]
+                    else:
+                        b = 0.72 - 0.20 * v
+                        col = sc(mix(PAPER_TOP, PAPER_RIGHT, 0.45), b)
+                        ch = shade_char(b, 0.5, 0.3, hv)
+                    out[(rr, cc)] = (ch, col)
+
+            # 2. Top isometric diamond of lid
+            nx_d = (x - CX) / LW
+            ny_d = (y - lid_cy) / LH
+            if abs(nx_d) + abs(ny_d) <= 1.0:
+                # Isometric UV coordinates in [-0.5, 0.5]
+                iu = 0.5 * (nx_d + ny_d)
+                iv = 0.5 * (nx_d - ny_d)
+                rib_d = min(abs(iu), abs(iv))
+                if rib_d < 0.125:
+                    rt = 1.0 - rib_d / 0.125
+                    col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.88 + 0.12 * rt)
+                    ch = "0%\\"[0 if rt > 0.55 else (1 if rt > 0.2 else 2)]
+                else:
+                    grad = 0.86 - 0.18 * nx_d - 0.10 * ny_d
+                    col = sc(PAPER_TOP, grad)
+                    ch = shade_char(grad, nx_d, ny_d, hv)
+                out[(rr, cc)] = (ch, col)
+
+    return out
+
+
+def bow_cells(untie_p=0.0, dy_offset=0.0):
+    """
+    Render the two hollow angled icy-white/blue bow loops on top of the lid.
+    As untie_p goes 0 -> 1, the bow loops shrink down while two horizontal
+    ribbon tails pull outward across the left and right sides of the screen!
+    """
+    out = {}
+    knot_y = Y0 + BH - 22.0 + dy_offset
+    loop_scale = clamp(1.0 - untie_p * 1.35)
+
+    # 1. Two upward-flaring hollow ribbon loops (matching crop_box.png!)
+    if loop_scale > 0.04:
+        rx_outer = 78.0 * loop_scale
+        ry_outer = 38.0 * loop_scale
+
+        min_r = max(0, int((knot_y - 130 * loop_scale) // CH) - 2)
+        max_r = min(ROWS, int((knot_y + 24) // CH) + 2)
+        min_c = max(0, int((CX - 185 * loop_scale) // CW) - 2)
+        max_c = min(COLS, int((CX + 185 * loop_scale) // CW) + 2)
+
+        for rr in range(min_r, max_r):
+            y = (rr + 0.5) * CH
+            for cc in range(min_c, max_c):
+                x = (cc + 0.5) * CW
+                for sign in (-1.0, 1.0):
+                    lcx = CX + sign * 64.0 * loop_scale
+                    lcy = knot_y - 42.0 * loop_scale
+                    dx = x - lcx
+                    dy = y - lcy
+                    # Flare UPWARD and OUTWARD like butterfly/bunny-ear ribbon loops!
+                    ang = sign * 0.50
+                    rx_p = dx * math.cos(ang) - dy * math.sin(ang)
+                    ry_p = dx * math.sin(ang) + dy * math.cos(ang)
+                    d = math.sqrt((rx_p / rx_outer) ** 2 + (ry_p / ry_outer) ** 2)
+                    if 0.36 <= d <= 1.0:
+                        ring_t = 1.0 - abs(d - 0.68) / 0.32
+                        b = 0.64 + 0.36 * ring_t
+                        col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, ring_t), b)
+                        ch = "0\\%:"[0 if ring_t > 0.72 else (1 if ring_t > 0.42 else (2 if ring_t > 0.2 else 3))]
+                        out[(rr, cc)] = (ch, col)
+
+        # Center knot
+        for rr in range(max(0, int((knot_y - 16) // CH)), min(ROWS, int((knot_y + 14) // CH) + 1)):
+            y = (rr + 0.5) * CH
+            for cc in range(max(0, int((CX - 20) // CW)), min(COLS, int((CX + 20) // CW) + 1)):
+                x = (cc + 0.5) * CW
+                d = ((x - CX) / (16.0 * max(0.35, loop_scale))) ** 2 + ((y - knot_y) / (11.0 * max(0.35, loop_scale))) ** 2
+                if d <= 1.0:
+                    rt = 1.0 - d
+                    col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, 0.85), 0.78 + 0.22 * rt)
+                    out[(rr, cc)] = ("0%"[0 if rt > 0.5 else 1], col)
+
+    # 2. Continuous untying horizontal ribbon streamers pulling outward (matches frames 2.5s - 3.3s!)
+    if untie_p > 0.02:
+        pull = ease_in_out_cubic(clamp(untie_p))
+        inner_x = lerp(0.0, WIDTH * 0.56, smoothstep(0.72, 1.0, pull))
+        outer_x = lerp(55.0, WIDTH * 0.62, smoothstep(0.0, 0.68, pull))
+        if outer_x > inner_x + 8.0:
+            for sign in (-1.0, 1.0):
+                x_start = CX + sign * inner_x
+                x_end = CX + sign * outer_x
+                c0 = max(0, int(min(x_start, x_end) // CW))
+                c1 = min(COLS, int(max(x_start, x_end) // CW) + 1)
+                for cc in range(c0, c1):
+                    x = (cc + 0.5) * CW
+                    dist_from_c = abs(x - CX)
+                    wave_y = knot_y + 6.0 - 0.025 * dist_from_c + math.sin(dist_from_c * 0.035 - pull * 8.0) * 5.0
+                    half_thick = 15.0 * (1.0 - 0.3 * pull)
+                    r0 = max(0, int((wave_y - half_thick) // CH))
+                    r1 = min(ROWS, int((wave_y + half_thick) // CH) + 1)
+                    for rr in range(r0, r1):
+                        y = (rr + 0.5) * CH
+                        rt = 1.0 - abs(y - wave_y) / max(1.0, half_thick)
+                        if rt > 0.0:
+                            col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.65 + 0.35 * rt)
+                            ch = "0\\%:"[0 if rt > 0.7 else (1 if rt > 0.4 else 3)]
+                            out[(rr, cc)] = (ch, col)
+
+    return out
+
+
+def flat_cells(psi, gi):
+    """
+    Exact 4-panel unfolding box geometry inspired by flat_cells(psi, gi) in frame_0.0.png!
+    psi: 0.0 (vertical closed walls) -> pi/2 (unfolded flat outward on floor).
+    gi: interior warm glow intensity (0 -> 1).
+    """
+    out = {}
+    sp, cp = math.sin(psi), math.cos(psi)
+
+    # 1. Interior base diamond on the floor
+    for rr in range(max(0, int((FCY - BH) // CH)), min(ROWS, int((FCY + BH) // CH) + 1)):
+        y = (rr + 0.5) * CH
+        for cc in range(max(0, int((CX - BW) // CW)), min(COLS, int((CX + BW) // CW) + 1)):
+            x = (cc + 0.5) * CW
+            e = abs((x - CX) / BW) + abs((y - FCY) / BH)
+            if e <= 1.0:
+                if e > 0.92:
+                    out[(rr, cc)] = ("#", sc(PAPER_TOP, 0.70))
+                else:
+                    col = mix(sc((0.32, 0.04, 0.07), 0.55 + 0.45 * gi), sc(WARM_GLOW, 0.55 * gi), (1.0 - e) ** 1.4)
+                    ch = "%:-"[HS[rr][cc] % 3] if e > 0.48 else "%"
+                    out[(rr, cc)] = (ch, col)
+
+    # 2. 4 Hinged Panels (back two first, front two last for painter's order)
+    for (ex0, ey0), (evx, evy), (ox, oy), is_front in PANELS:
+        # Wall height vector as panel unfolds by angle psi
+        vx = sp * ox * SHT * 0.92
+        vy = sp * oy * SHT * 0.55 - cp * SHT
+        det = evx * vy - evy * vx
+        if abs(det) < 1e-6:
+            continue
+
+        corners = [
+            (ex0 + u * evx + hh * vx, ey0 + u * evy + hh * vy)
+            for u in (0.0, 1.0)
+            for hh in (0.0, 1.0)
+        ]
+        xs = [q[0] for q in corners]
+        ys = [q[1] for q in corners]
+
+        r_min = max(0, int(min(ys) // CH))
+        r_max = min(ROWS, int(max(ys) // CH) + 1)
+        c_min = max(0, int(min(xs) // CW))
+        c_max = min(COLS, int(max(xs) // CW) + 1)
+
+        for rr in range(r_min, r_max):
+            y = (rr + 0.5) * CH
+            for cc in range(c_min, c_max):
+                dx_ = (cc + 0.5) * CW - ex0
+                dy_ = y - ey0
+                u = (dx_ * vy - dy_ * vx) / det
+                hh = (evx * dy_ - evy * dx_) / det
+                if 0.0 <= u <= 1.0 and 0.0 <= hh <= 1.0:
+                    rib_d = abs(u - 0.5)
+                    # Fade panels slightly as they lay completely flat
+                    flat_fade = 1.0 - 0.35 * smoothstep(0.65, 1.0, sp)
+                    if is_front:
+                        base_p = PAPER_LEFT if ox < 0 else PAPER_RIGHT
+                        if rib_d < 0.13:
+                            rt = 1.0 - rib_d / 0.13
+                            col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), (0.72 + 0.22 * rt) * flat_fade)
+                            ch = "0%\\"[0 if rt > 0.55 else 1]
+                        else:
+                            b = (0.72 - 0.25 * (1.0 - hh)) * flat_fade
+                            col = sc(base_p, b)
+                            ch = shade_char(b, ox, oy, HS[rr][cc])
+                    else:
+                        # Back panels: visible interior side as box opens
+                        b = (0.38 + 0.32 * gi * (1.0 - hh)) * flat_fade
+                        col = sc(mix((0.48, 0.12, 0.22), PAPER_TOP, 0.45), b)
+                        ch = shade_char(b, ox, -0.4, HS[rr][cc])
+                    out[(rr, cc)] = (ch, col)
+
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Sitting Plush Teddy Bear Builder (matches crop_teddy.png)
+# ---------------------------------------------------------------------------
+def render_bitmap_text(text, center_c, center_r):
     rows = 5
-    glyphs = [BITMAP_FONT[ch] for ch in text]
-    total_w = sum(len(g[0]) for g in glyphs) + (len(glyphs) - 1)
-    start_x = int(round(center_gx - total_w / 2))
-    start_y = int(round(center_gy - rows / 2))
+    gap = 2
+    widths = [2 if ch == " " else len(BITMAP_FONT[ch][0]) for ch in text]
+    total_w = sum(widths) + gap * (len(text) - 1)
+    start_c = int(round(center_c - total_w / 2.0))
+    start_r = int(round(center_r - rows / 2.0))
 
-    coords = set()
-    cx = start_x
-    for g in glyphs:
-        gw = len(g[0])
-        for r in range(rows):
-            for c in range(gw):
-                if g[r][c] == "#":
-                    coords.add((cx + c, start_y + r))
-        cx += gw + 1
-    return coords
+    lit = set()
+    halo = set()
+    cc = start_c
+    for ch_char, gw in zip(text, widths):
+        if ch_char != " ":
+            g = BITMAP_FONT[ch_char]
+            for r in range(rows):
+                for c in range(gw):
+                    if g[r][c] == "#":
+                        gr, gc = start_r + r, cc + c
+                        lit.add((gr, gc))
+                        for dr in (-1, 0, 1):
+                            for dc in (-1, 0, 1):
+                                halo.add((gr + dr, gc + dc))
+        cc += gw + gap
+    halo -= lit
+    return lit, halo
 
 
-# ---------------------------------------------------------------------------
-# 3D Scene Builders
-# ---------------------------------------------------------------------------
-def build_flower_points():
+def build_teddy_cells():
     """
-    Generate 3D points (x, y, z, nx, ny, nz, base_rgb) for a layered 3D rose/flower.
+    Build the exact sitting plush Teddy Bear from crop_teddy.png:
+    - Periwinkle-blue / frosty-white shaded fur with directional ASCII chars
+    - Cute small ears, bright specular eyes, bright muzzle + nose + rosy smile
+    - Warm coral-red knitted upper chest/sweater & wide outstretched cozy arms
+    - Rich crimson heart in center with glowing white + orange-halo "I LOVE YOU"
+    - Two large forward-facing oval foot soles at the bottom with pink rims & white pads
     """
-    points = []
-    # Layered rose petals using spherical/polar rings
-    layers = [
-        # (num_petals, radius_scale, y_offset, tilt, color_inner, color_outer, count_u, count_v)
-        (5, 0.30, -0.15, 0.25, (1.0, 0.45, 0.60), (1.0, 0.72, 0.80), 42, 7),
-        (5, 0.55, -0.05, 0.52, (0.95, 0.35, 0.52), (1.0, 0.78, 0.85), 56, 8),
-        (6, 0.82, 0.08, 0.80, (0.88, 0.28, 0.46), (1.0, 0.84, 0.90), 70, 9),
-        (7, 1.05, 0.20, 1.05, (0.78, 0.24, 0.42), (0.98, 0.88, 0.92), 80, 9),
-    ]
+    center_c = COLS * 0.5
+    center_r = ROWS * 0.52
 
-    for num_petals, r_scale, y_off, tilt, c_in, c_out, nu, nv in layers:
-        phase_shift = num_petals * 0.37
-        for iu in range(nu):
-            u = (iu / nu) * 2.0 * math.pi
-            petal_wave = 0.5 + 0.5 * math.cos(num_petals * u + phase_shift)
-            petal_shape = 0.65 + 0.35 * (petal_wave ** 0.7)
-            for iv in range(nv):
-                v = (iv + 0.5) / nv
-                rad = r_scale * (0.25 + 0.75 * v) * petal_shape
-                cup = math.sin(v * math.pi * 0.65) * tilt
-                x = rad * math.cos(u)
-                z = rad * math.sin(u)
-                y = y_off - cup * 0.45 + 0.25 * (v ** 2)
-
-                # Approximate outward normal
-                nx = math.cos(u) * math.sin(tilt)
-                nz = math.sin(u) * math.sin(tilt)
-                ny = -math.cos(tilt)
-                n_len = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
-                nx, ny, nz = nx / n_len, ny / n_len, nz / n_len
-
-                col = (
-                    lerp(c_in[0], c_out[0], v),
-                    lerp(c_in[1], c_out[1], v),
-                    lerp(c_in[2], c_out[2], v),
-                )
-                points.append((x, y, z, nx, ny, nz, col))
-
-    # Small green-tinted calyx / stem base underneath
-    for iu in range(28):
-        u = (iu / 28) * 2.0 * math.pi
-        for iv in range(5):
-            v = iv / 4.0
-            rad = 0.14 * (1.0 - 0.5 * v)
-            x = rad * math.cos(u)
-            z = rad * math.sin(u)
-            y = 0.35 + v * 0.45
-            points.append((x, y, z, math.cos(u), 0.2, math.sin(u), (0.35, 0.75, 0.45)))
-
-    return points
-
-
-def project_flower_to_grid(flower_pts, angle_y, angle_x, bloom=1.0):
-    """
-    Project 3D flower points onto a 2D ASCII grid dictionary {(gx, gy): (char, hex_color, z)}.
-    """
-    cols = WIDTH // CELL_W
-    rows = HEIGHT // CELL_H
-    cx = cols // 2
-    cy = rows // 2
-
-    cos_y, sin_y = math.cos(angle_y), math.sin(angle_y)
-    cos_x, sin_x = math.cos(angle_x), math.sin(angle_x)
-
-    # Light direction (top-front-left)
-    lx, ly, lz = -0.35, -0.55, 0.75
+    lx, ly, lz = -0.28, -0.42, 0.86
     l_len = math.sqrt(lx * lx + ly * ly + lz * lz)
     lx, ly, lz = lx / l_len, ly / l_len, lz / l_len
 
-    z_buffer = {}
-    scale_x = 23.0 * bloom
-    scale_y = 16.5 * bloom
+    heart_r_center = int(round(center_r + 3.0))
+    text_lit, text_halo = render_bitmap_text("I LOVE YOU", center_c, heart_r_center)
 
-    for (px, py, pz, nx, ny, nz, col) in flower_pts:
-        # Rotate around Y
-        x1 = px * cos_y + pz * sin_y
-        z1 = -px * sin_y + pz * cos_y
-        y1 = py
-
-        # Rotate around X
-        y2 = y1 * cos_x - z1 * sin_x
-        z2 = y1 * sin_x + z1 * cos_x
-        x2 = x1
-
-        # Rotate normal
-        nx1 = nx * cos_y + nz * sin_y
-        nz1 = -nx * sin_y + nz * cos_y
-        ny2 = ny * cos_x - nz1 * sin_x
-        nz2 = ny * sin_x + nz1 * cos_x
-        nx2 = nx1
-
-        # Perspective
-        persp = 3.6 / (3.6 - z2)
-        gx = int(round(cx + x2 * scale_x * persp))
-        gy = int(round(cy + y2 * scale_y * persp))
-
-        if 1 <= gx < cols - 1 and 1 <= gy < rows - 1:
-            if (gx, gy) not in z_buffer or z2 > z_buffer[(gx, gy)][2]:
-                diff = max(0.0, nx2 * lx + ny2 * ly + nz2 * lz)
-                bright = clamp(0.28 + 0.72 * diff)
-                ch_idx = int(bright * (len(DENSITY_CHARS) - 1))
-                ch = DENSITY_CHARS[max(1, ch_idx)]
-                r, g, b = col[0] * bright, col[1] * bright, col[2] * bright
-                z_buffer[(gx, gy)] = (ch, rgb_hex(r, g, b), z2)
-
-    return z_buffer
-
-
-def build_teddy_grid():
-    """
-    Build the target ASCII grid for the 3D-shaded Teddy Bear holding a red heart
-    with "I LOVE YOU" written inside.
-    Returns list of dicts: {gx, gy, char, color, role}
-    """
-    cols = WIDTH // CELL_W
-    rows = HEIGHT // CELL_H
-    cx = cols / 2.0
-    cy = rows / 2.0 + 1.0
-
-    # Light direction
-    lx, ly, lz = -0.35, -0.5, 0.8
-    l_len = math.sqrt(lx * lx + ly * ly + lz * lz)
-    lx, ly, lz = lx / l_len, ly / l_len, lz / l_len
-
-    # "I LOVE YOU" mask centered on the widest part of the heart
-    heart_cy_grid = int(round(cy + 2.5))
-    text_mask = render_bitmap_text_mask("I LOVE YOU", cx, heart_cy_grid)
+    def ellipsoid(x, y, ex, ey, rx, ry, rot=0.0):
+        dx = x - ex
+        dy = y - ey
+        if rot != 0.0:
+            ca, sa = math.cos(rot), math.sin(rot)
+            dx, dy = dx * ca + dy * sa, -dx * sa + dy * ca
+        nx = dx / rx
+        ny = dy / ry
+        d2 = nx * nx + ny * ny
+        if d2 >= 1.0:
+            return None
+        nz = math.sqrt(1.0 - d2)
+        if rot != 0.0:
+            ca, sa = math.cos(-rot), math.sin(-rot)
+            nx, ny = nx * ca + ny * sa, -nx * sa + ny * ca
+        return (nx, ny, nz)
 
     cells = []
 
-    def eval_ellipsoid(x, y, ex, ey, rx, ry):
-        dx = (x - ex) / rx
-        dy = (y - ey) / ry
-        d2 = dx * dx + dy * dy
-        if d2 >= 1.0:
-            return None
-        dz = math.sqrt(1.0 - d2)
-        return (dx, dy, dz, dz)
-
-    # Coordinate space: normalized around teddy center, aspect-corrected
-    for gy in range(2, rows - 2):
-        for gx in range(2, cols - 2):
-            # Normalized coords: x in ~[-1.5, 1.5], y in ~[-1.5, 1.5]
-            x = (gx - cx) / 24.0
-            y = (gy - cy) / 16.0
+    for rr in range(3, ROWS - 2):
+        for cc in range(4, COLS - 4):
+            # Aspect-corrected normalized coords: x in ~[-1.4, 1.4], y in ~[-1.2, 1.2]
+            x = (cc - center_c) / 38.0
+            y = (rr - center_r) / 22.0
+            hv = HS[rr][cc]
 
             best_z = -999.0
-            best_part = None
-            best_n = (0.0, 0.0, 1.0)
+            part = None
+            norm = (0.0, 0.0, 1.0)
+            extra = 0.0
 
-            # 1. Ears (behind head)
-            for sign in (-1.0, 1.0):
-                res = eval_ellipsoid(x, y, sign * 0.62, -0.98, 0.29, 0.28)
-                if res:
-                    nx, ny, nz, z = res
-                    z_world = z * 0.25 - 0.15
-                    if z_world > best_z:
-                        best_z = z_world
-                        best_n = (nx, ny, nz)
-                        # Inner pink ear
-                        inner = eval_ellipsoid(x, y, sign * 0.61, -0.97, 0.16, 0.15)
-                        best_part = "pink" if inner else "fur"
+            # 1. Ears (cute wide-set round ears perched on top of chubby head)
+            for s in (-1.0, 1.0):
+                e = ellipsoid(x, y, s * 0.52, -0.89, 0.22, 0.145)
+                if e:
+                    zw = e[2] * 0.25 - 0.12
+                    if zw > best_z:
+                        best_z = zw
+                        norm = e
+                        inn = ellipsoid(x, y, s * 0.51, -0.88, 0.11, 0.075)
+                        part = "inner_ear" if inn else "head_fur"
 
-            # 2. Torso / Belly
-            res = eval_ellipsoid(x, y, 0.0, 0.42, 0.88, 0.72)
-            if res:
-                nx, ny, nz, z = res
-                z_world = z * 0.65
-                if z_world > best_z:
-                    best_z = z_world
-                    best_n = (nx, ny, nz)
-                    best_part = "fur"
+            # 2. Plump sitting torso / sweater upper chest + lower belly
+            t_upper = ellipsoid(x, y, 0.0, 0.02, 0.76, 0.58)
+            if t_upper:
+                zw = t_upper[2] * 0.56
+                if zw > best_z:
+                    best_z = zw
+                    norm = t_upper
+                    part = "sweater" if y < -0.04 else "belly_fur"
 
-            # 3. Head
-            res = eval_ellipsoid(x, y, 0.0, -0.58, 0.76, 0.56)
-            if res:
-                nx, ny, nz, z = res
-                z_world = z * 0.68 + 0.08
-                if z_world > best_z:
-                    best_z = z_world
-                    best_n = (nx, ny, nz)
-                    best_part = "fur"
+            # 3. Chubby sitting thighs / lower body
+            for s in (-1.0, 1.0):
+                leg = ellipsoid(x, y, s * 0.40, 0.56, 0.44, 0.34, rot=s * 0.25)
+                if leg:
+                    zw = leg[2] * 0.52 + 0.08
+                    if zw > best_z:
+                        best_z = zw
+                        norm = leg
+                        part = "belly_fur"
 
-                    # Muzzle (brighter fur)
-                    muz = eval_ellipsoid(x, y, 0.0, -0.42, 0.30, 0.20)
+            # 4. Outstretched cozy A-pose arms (matching wide plush silhouette in crop_teddy.png!)
+            for s in (-1.0, 1.0):
+                arm = ellipsoid(x, y, s * 0.80, 0.13, 0.50, 0.19, rot=s * 0.34)
+                if arm:
+                    zw = arm[2] * 0.44 + 0.16
+                    if zw > best_z:
+                        best_z = zw
+                        norm = arm
+                        dist_tip = abs(x)
+                        part = "arm_warm" if (dist_tip > 0.88 or y > 0.20) else "sweater"
+
+            # 5. Head (wide, soft chubby plush head matching crop_teddy.png)
+            hd = ellipsoid(x, y, 0.0, -0.56, 0.74, 0.39)
+            if hd:
+                zw = hd[2] * 0.65 + 0.18
+                if zw > best_z:
+                    best_z = zw
+                    norm = hd
+                    part = "head_fur"
+
+                    # Bright oval snout / muzzle
+                    muz = ellipsoid(x, y, 0.0, -0.44, 0.26, 0.145)
                     if muz:
-                        best_part = "muzzle"
-                        best_n = (muz[0], muz[1], muz[2])
+                        part = "muzzle"
+                        norm = muz
 
-                    # Nose
-                    nose = eval_ellipsoid(x, y, 0.0, -0.49, 0.11, 0.075)
+                    # Cute small dark nose on top of muzzle
+                    nose = ellipsoid(x, y, 0.0, -0.49, 0.068, 0.036)
                     if nose:
-                        best_part = "pink"
-                        best_n = (nose[0], nose[1], nose[2])
+                        part = "nose"
+                        norm = nose
 
-                    # Eyes
-                    for sign in (-1.0, 1.0):
-                        eye = eval_ellipsoid(x, y, sign * 0.28, -0.66, 0.085, 0.085)
-                        if eye:
-                            best_part = "eye"
-                            best_n = (eye[0], eye[1], eye[2])
+                    # Warm rosy mouth / smile curve under nose
+                    if abs(x) < 0.13 and -0.40 <= y <= -0.34:
+                        smile_y = -0.385 + 0.85 * (x * x)
+                        if abs(y - smile_y) < 0.024:
+                            part = "smile"
 
-            # 4. Legs / Feet
-            for sign in (-1.0, 1.0):
-                res = eval_ellipsoid(x, y, sign * 0.56, 1.02, 0.36, 0.25)
-                if res:
-                    nx, ny, nz, z = res
-                    z_world = z * 0.45 + 0.22
-                    if z_world > best_z:
-                        best_z = z_world
-                        best_n = (nx, ny, nz)
-                        pad = eval_ellipsoid(x, y, sign * 0.56, 1.05, 0.22, 0.14)
-                        best_part = "paw" if pad else "fur"
+                    # Two crisp eyes with bright white specular centers
+                    for s in (-1.0, 1.0):
+                        eye_outer = ellipsoid(x, y, s * 0.21, -0.56, 0.068, 0.056)
+                        if eye_outer:
+                            eye_spec = ellipsoid(x, y, s * 0.205, -0.565, 0.040, 0.035)
+                            part = "eye_white" if eye_spec else "eye_dark"
+                            norm = eye_outer
 
-            # 5. Arms (hugging the heart)
-            for sign in (-1.0, 1.0):
-                # Tilted arm ellipse
-                ax = x - sign * 0.76
-                ay = y - 0.14
-                ang = sign * 0.45
-                rx_rot = ax * math.cos(ang) - ay * math.sin(ang)
-                ry_rot = ax * math.sin(ang) + ay * math.cos(ang)
-                d2 = (rx_rot / 0.30) ** 2 + (ry_rot / 0.36) ** 2
-                if d2 < 1.0:
-                    dz = math.sqrt(1.0 - d2)
-                    z_world = dz * 0.42 + 0.34
-                    if z_world > best_z:
-                        best_z = z_world
-                        best_n = (rx_rot / 0.30, ry_rot / 0.36, dz)
-                        best_part = "fur"
+            # 7. Two wide forward-facing oval footpads / soles at bottom (matching crop_teddy.png!)
+            for s in (-1.0, 1.0):
+                sole = ellipsoid(x, y, s * 0.55, 0.88, 0.48, 0.175, rot=s * 0.10)
+                if sole:
+                    zw = sole[2] * 0.50 + 0.45
+                    if zw > best_z:
+                        best_z = zw
+                        norm = sole
+                        pad_in = ellipsoid(x, y, s * 0.55, 0.89, 0.31, 0.105, rot=s * 0.10)
+                        pad_groove = ellipsoid(x, y, s * 0.55, 0.885, 0.36, 0.125, rot=s * 0.10)
+                        if pad_in:
+                            part = "sole_white"
+                        elif pad_groove:
+                            part = "sole_groove"
+                        else:
+                            part = "sole_pink"
 
-            # 6. Big Red Heart on chest/belly
-            hx = x / 0.88
-            hy = -(y - 0.30) / 0.68  # flip y so heart points down
-            heart_val = (hx * hx + hy * hy - 1.0) ** 3 - (hx * hx) * (hy ** 3)
-            if heart_val <= 0.0:
-                # Approximate pillowy depth
-                dist_in = clamp(-heart_val * 0.65, 0.0, 1.0)
-                hz = math.sqrt(dist_in)
-                z_world = hz * 0.45 + 0.58
-                if z_world > best_z:
-                    best_z = z_world
-                    best_n = (hx * 0.5, -hy * 0.5, hz)
-                    best_part = "heart"
+            # 8. Center Wide Glowing Red Heart with crisp "I LOVE YOU"
+            hx = x / 0.70
+            hy = -(y - 0.14) / 0.46
+            h_val = (hx * hx + hy * hy - 1.0) ** 3 - (hx * hx) * (hy ** 3)
+            if h_val <= 0.0:
+                hz = math.sqrt(clamp(-h_val * 0.75))
+                zw = hz * 0.48 + 0.65
+                if zw > best_z:
+                    best_z = zw
+                    norm = (hx * 0.55, -hy * 0.55, hz)
+                    part = "heart"
+                    extra = hz
 
-            if best_part is None:
+            if part is None:
                 continue
 
-            # Override with "I LOVE YOU" glowing text if inside the heart
-            if (gx, gy) in text_mask and best_part == "heart":
-                cells.append({
-                    "gx": gx,
-                    "gy": gy,
-                    "char": "@",
-                    "color": "#ffffff",
-                    "role": "text",
-                })
-                continue
-
-            # Compute 3D lighting
-            nx, ny, nz = best_n
-            n_len = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
-            nx, ny, nz = nx / n_len, ny / n_len, nz / n_len
+            # Lighting
+            nx, ny, nz = norm
+            nl = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+            nx, ny, nz = nx / nl, ny / nl, nz / nl
             diff = max(0.0, nx * lx + ny * ly + nz * lz)
+            rim = (1.0 - nz) ** 2
             bright = clamp(0.24 + 0.76 * diff)
 
-            if best_part == "fur":
-                # Frosty white-blue fur
-                r = (0.58 + 0.40 * bright)
-                g = (0.72 + 0.27 * bright)
-                b = (0.90 + 0.10 * bright)
-                color = rgb_hex(r * bright, g * bright, b * bright)
-                ch_idx = int(bright * (len(DENSITY_CHARS) - 1))
-                ch = DENSITY_CHARS[max(2, ch_idx)]
-            elif best_part == "muzzle":
-                color = rgb_hex(0.95 * bright, 0.96 * bright, 1.0 * bright)
-                ch_idx = int(bright * (len(DENSITY_CHARS) - 1))
-                ch = DENSITY_CHARS[max(3, ch_idx)]
-            elif best_part == "pink":
-                color = rgb_hex(1.0 * bright, 0.46 * bright, 0.56 * bright)
-                ch = DENSITY_CHARS[max(4, int(bright * (len(DENSITY_CHARS) - 1)))]
-            elif best_part == "paw":
-                color = rgb_hex(0.88 * bright, 0.48 * bright, 0.52 * bright)
-                ch = DENSITY_CHARS[max(3, int(bright * (len(DENSITY_CHARS) - 1)))]
-            elif best_part == "eye":
-                color = "#1a1a2e" if bright < 0.78 else "#ffffff"
-                ch = "@" if bright < 0.78 else "*"
-            elif best_part == "heart":
-                r = 0.85 + 0.15 * bright
-                g = 0.08 + 0.14 * bright
-                b = 0.12 + 0.14 * bright
-                color = rgb_hex(r * bright, g * bright, b * bright)
-                ch_idx = int(bright * (len(DENSITY_CHARS) - 1))
-                ch = DENSITY_CHARS[max(4, ch_idx)]
+            if part == "heart":
+                if (rr, cc) in text_lit:
+                    ch = "0"
+                    col = (1.0, 1.0, 1.0)
+                elif (rr, cc) in text_halo:
+                    ch = ":"
+                    col = (0.62, 0.10, 0.12)
+                else:
+                    hb = clamp(0.38 + 0.62 * diff)
+                    col = sc((0.94, 0.18, 0.22), hb)
+                    ch = shade_char(hb, nx, ny, hv)
+            elif part == "head_fur":
+                # Periwinkle-lavender fur (cool blue-violet edges, soft bright center)
+                base = mix((0.46, 0.54, 0.90), (0.82, 0.87, 1.00), diff ** 1.3)
+                col = sc(base, 0.32 + 0.68 * bright)
+                ch = shade_char(bright * 0.92, nx, ny, hv)
+            elif part == "inner_ear":
+                col = sc((0.88, 0.44, 0.56), 0.45 + 0.55 * bright)
+                ch = shade_char(bright * 0.8, nx, ny, hv)
+            elif part == "muzzle":
+                col = sc((0.92, 0.95, 1.00), 0.55 + 0.45 * bright)
+                ch = "0%@"[hv % 3] if bright > 0.65 else shade_char(bright, nx, ny, hv)
+            elif part == "nose":
+                col = (0.18, 0.08, 0.12)
+                ch = ":"
+            elif part == "smile":
+                col = (0.86, 0.34, 0.40)
+                ch = "%"
+            elif part == "eye_white":
+                col = (1.0, 1.0, 1.0)
+                ch = "0"
+            elif part == "eye_dark":
+                col = (0.08, 0.10, 0.18)
+                ch = ":"
+            elif part == "collar":
+                col = sc((0.92, 0.30, 0.32), 0.48 + 0.52 * bright)
+                ch = "0%="[hv % 3]
+            elif part == "sweater":
+                # Warm coral-crimson upper chest blending to periwinkle at outer sleeve
+                sleeve_mix = smoothstep(0.38, 0.72, abs(x))
+                c_warm = (0.88, 0.32, 0.34)
+                c_cool = (0.50, 0.60, 0.95)
+                base = mix(c_warm, c_cool, sleeve_mix)
+                col = sc(base, 0.34 + 0.66 * bright)
+                ch = shade_char(bright * 0.9, nx, ny, hv)
+            elif part == "arm_warm":
+                col = sc((0.86, 0.38, 0.44), 0.36 + 0.64 * bright)
+                ch = shade_char(bright * 0.85, nx, ny, hv)
+            elif part == "belly_fur":
+                # Frosty white center highlights, periwinkle-blue outer contour
+                edge_t = smoothstep(0.15, 0.75, rim + abs(x) * 0.45)
+                base = mix((0.92, 0.96, 1.00), (0.48, 0.58, 0.94), edge_t)
+                col = sc(base, 0.34 + 0.66 * bright)
+                ch = shade_char(bright, nx, ny, hv)
+            elif part == "sole_pink":
+                col = sc((0.90, 0.40, 0.54), 0.45 + 0.55 * bright)
+                ch = shade_char(bright * 0.88, nx, ny, hv)
+            elif part == "sole_groove":
+                col = (0.20, 0.10, 0.16)
+                ch = ":"
+            elif part == "sole_white":
+                col = sc((0.92, 0.96, 1.00), 0.68 + 0.32 * bright)
+                ch = "0%@"[hv % 3]
             else:
                 continue
 
-            cells.append({
-                "gx": gx,
-                "gy": gy,
-                "char": ch,
-                "color": color,
-                "role": best_part,
-            })
+            cells.append((rr, cc, ch, col, part))
 
     return cells
 
 
 # ---------------------------------------------------------------------------
-# Main Tkinter Application
+# Full Frame Compositor (shared logic between Tkinter & Web!)
+# ---------------------------------------------------------------------------
+SPARKLE_PALETTE = [
+    (0.45, 0.92, 0.98),  # cyan
+    (1.00, 0.54, 0.76),  # pink
+    (1.00, 0.84, 0.42),  # gold
+    (0.56, 0.94, 0.64),  # mint
+    (0.76, 0.62, 1.00),  # lavender
+    (1.00, 0.62, 0.48),  # coral
+]
+
+
+class SceneEngine:
+    def __init__(self):
+        self.closed_body = closed_box_body_cells()
+        self.teddy_list = build_teddy_cells()
+
+        # Precompute particle trajectories for each teddy cell (erupting from inside box!)
+        rng = random.Random(42)
+        self.teddy_particles = []
+        for (rr, cc, ch, col, part) in self.teddy_list:
+            tx = (cc + 0.5) * CW
+            ty = (rr + 0.5) * CH
+            # Normalized height from bottom of teddy (0 = paws, 1 = ears)
+            h_norm = clamp((56 - rr) / 48.0)
+            # Start inside the open box interior
+            ang = rng.uniform(0, 2.0 * math.pi)
+            rad = rng.uniform(4.0, 1.0)
+            sx = CX + math.cos(ang) * BW * 0.48 * rng.random()
+            sy = FCY - 25.0 + math.sin(ang) * BH * 0.45 * rng.random()
+            # Fountain burst apex
+            bx = lerp(sx, tx, 0.65) + rng.uniform(-95.0, 95.0)
+            by = min(sy - rng.uniform(60.0, 260.0), ty + rng.uniform(-50.0, 50.0))
+            spark_col = rng.choice(SPARKLE_PALETTE)
+            self.teddy_particles.append({
+                "rr": rr, "cc": cc, "tx": tx, "ty": ty,
+                "ch": ch, "col": col, "part": part,
+                "sx": sx, "sy": sy, "bx": bx, "by": by,
+                "h_norm": h_norm,
+                "jitter": rng.uniform(0.0, 0.16),
+                "spark_col": spark_col,
+                "spark_ch": rng.choice(["0", "%", "@", "*", "=", "/", "\\", "+"]),
+            })
+
+        # Ambient floating confetti sparkles around lower half & sides (like in crop_teddy.png!)
+        self.confetti = []
+        for _ in range(195):
+            cx_off = rng.uniform(-390.0, 390.0)
+            cy_off = rng.uniform(350.0, 745.0)
+            self.confetti.append({
+                "x": CX + cx_off,
+                "y": cy_off,
+                "vx": rng.uniform(-12.0, 12.0),
+                "vy": rng.uniform(-16.0, 16.0),
+                "phase": rng.uniform(0.0, 6.28),
+                "col": rng.choice(SPARKLE_PALETTE),
+                "ch": rng.choice(["0", "=", "*", "/", "\\", "%", "+", ":"]),
+            })
+
+        # Background stars
+        self.stars = []
+        for _ in range(55):
+            sr = rng.randint(1, ROWS - 2)
+            sc_ = rng.randint(1, COLS - 2)
+            self.stars.append((sr, sc_, rng.uniform(0, 6.28), rng.uniform(1.5, 3.8), rng.choice([".", ":", "*"])))
+
+    def compute_grid(self, t, open_t=None):
+        """
+        Return dict {(rr, cc): (char, hex_color)} for current frame.
+        If open_t is None -> Gift Box idle waiting for click.
+        If open_t >= 0 -> Full unfolding sequence from video!
+        """
+        grid = {}
+
+        # 1. Background twinkling stars
+        for sr, sc_, ph, spd, sch in self.stars:
+            tw = 0.5 + 0.5 * math.sin(t * spd + ph)
+            if tw > 0.25:
+                v = 0.25 + 0.70 * tw
+                grid[(sr, sc_)] = (sch, rgb_hex((v, v, min(1.0, v + 0.08))))
+
+        if open_t is None:
+            # Gentle idle float on closed gift box
+            bob_r = int(round(math.sin(t * 2.2) * 0.4))
+            for (r, c), (ch, col) in self.closed_body.items():
+                nr = r + bob_r
+                if 0 <= nr < ROWS:
+                    grid[(nr, c)] = (ch, rgb_hex(col))
+            for (r, c), (ch, col) in lid_cells(bob_r * CH).items():
+                grid[(r, c)] = (ch, rgb_hex(col))
+            for (r, c), (ch, col) in bow_cells(0.0, bob_r * CH).items():
+                grid[(r, c)] = (ch, rgb_hex(col))
+            return grid
+
+        # -------------------------------------------------------------------
+        # Opening Timeline (matches video frame-by-frame!):
+        # 0.00 - 1.15s: Ribbon bow unties & pulls out horizontally left/right
+        # 1.00 - 1.65s: Overhanging lid lifts straight off the top
+        # 1.45 - 2.65s: 4 box walls unfold outward (`flat_cells(psi, gi)`) + burst ring
+        # 1.75 - 3.60s: Particles erupt from box & crystallize bottom-to-top into Teddy!
+        # 3.60s+      : Teddy breathes gently, heart pulses, pastel confetti sparkles
+        # -------------------------------------------------------------------
+        if open_t < 1.55:
+            # Closed box body before walls start unfolding
+            for (r, c), (ch, col) in self.closed_body.items():
+                grid[(r, c)] = (ch, rgb_hex(col))
+
+            # Lid lifts upward starting at 1.00s
+            lid_p = smoothstep(0.98, 1.55, open_t)
+            lid_dy = -ease_in_cubic(lid_p) * 420.0
+            if lid_p < 0.98:
+                for (r, c), (ch, col) in lid_cells(lid_dy).items():
+                    grid[(r, c)] = (ch, rgb_hex(col))
+
+            # Bow unties horizontally 0.00 -> 1.15s
+            untie_p = clamp(open_t / 1.12)
+            if untie_p < 1.0:
+                for (r, c), (ch, col) in bow_cells(untie_p, lid_dy * 0.25).items():
+                    grid[(r, c)] = (ch, rgb_hex(col))
+
+        elif open_t < 2.95:
+            # 4 walls unfold outward via flat_cells(psi, gi)
+            unfold_u = ease_in_out_cubic(clamp((open_t - 1.55) / 0.95))
+            psi = unfold_u * (math.pi * 0.5)
+            gi = smoothstep(1.55, 2.05, open_t) * (1.0 - 0.5 * smoothstep(2.4, 2.95, open_t))
+            fade_box = 1.0 - smoothstep(2.35, 2.95, open_t)
+            for (r, c), (ch, col) in flat_cells(psi, gi).items():
+                grid[(r, c)] = (ch, rgb_hex(sc(col, fade_box)))
+
+            # Expanding shockwave ring & corner rays (like frame_3.9.png!)
+            ring_u = (open_t - 1.65) / 0.75
+            if 0.0 < ring_u < 1.0:
+                ring_rx = 70.0 + ring_u * 340.0
+                ring_ry = 28.0 + ring_u * 135.0
+                ring_b = (1.0 - ring_u) * 0.75
+                for i in range(64):
+                    ang = (i / 64.0) * 2.0 * math.pi
+                    rx_ = CX + math.cos(ang) * ring_rx
+                    ry_ = (FCY - 40.0) + math.sin(ang) * ring_ry
+                    rc = int(rx_ // CW)
+                    rr = int(ry_ // CH)
+                    if 0 <= rr < ROWS and 0 <= rc < COLS:
+                        grid[(rr, rc)] = ("o", rgb_hex(sc((0.85, 0.80, 0.95), ring_b)))
+
+        # Erupting particles & bottom-to-top Teddy assembly (1.65s+)
+        if open_t >= 1.65:
+            # Ambient confetti sparkles around lower half
+            conf_alpha = smoothstep(2.1, 2.9, open_t)
+            if conf_alpha > 0.02:
+                for cf in self.confetti:
+                    tw = 0.45 + 0.55 * math.sin(t * 3.8 + cf["phase"])
+                    cx_p = cf["x"] + math.sin(t * 0.9 + cf["phase"]) * 14.0
+                    cy_p = cf["y"] + math.cos(t * 0.8 + cf["phase"]) * 9.0
+                    cc = int(cx_p // CW)
+                    rr = int(cy_p // CH)
+                    if 1 <= rr < ROWS - 1 and 1 <= cc < COLS - 1:
+                        grid[(rr, cc)] = (cf["ch"], rgb_hex(sc(cf["col"], conf_alpha * tw * 0.88)))
+
+            idle_t = max(0.0, open_t - 3.65)
+            breath_r = math.sin(idle_t * 2.2) * 0.45 if open_t >= 3.65 else 0.0
+            heart_pulse = 1.0 + 0.045 * math.sin(idle_t * 4.8) if open_t >= 3.65 else 1.0
+
+            for p in self.teddy_particles:
+                # Bottom-to-top crystallization delay: paws lock first, head locks last!
+                start_delay = 1.65 + p["h_norm"] * 0.48 + p["jitter"]
+                u = clamp((open_t - start_delay) / 1.15)
+                if u <= 0.0:
+                    continue
+
+                if u < 1.0:
+                    eu = ease_out_cubic(u)
+                    # Quadratic Bezier from box interior (sx, sy) -> burst (bx, by) -> target (tx, ty)
+                    om = 1.0 - eu
+                    px = om * om * p["sx"] + 2.0 * om * eu * p["bx"] + eu * eu * p["tx"]
+                    py = om * om * p["sy"] + 2.0 * om * eu * p["by"] + eu * eu * p["ty"]
+                    rr = int(py // CH)
+                    cc = int(px // CW)
+                    if 0 <= rr < ROWS and 0 <= cc < COLS:
+                        if eu < 0.72:
+                            col = mix(p["spark_col"], p["col"], smoothstep(0.35, 0.72, eu))
+                            grid[(rr, cc)] = (p["spark_ch"], rgb_hex(col))
+                        else:
+                            grid[(rr, cc)] = (p["ch"], rgb_hex(p["col"]))
+                else:
+                    tx = p["tx"]
+                    ty = p["ty"] + breath_r * CH
+                    if p["part"] == "heart" and heart_pulse != 1.0:
+                        hcx = CX
+                        hcy = (ROWS * 0.52 + 3.0) * CH
+                        tx = hcx + (tx - hcx) * heart_pulse
+                        ty = hcy + (ty - hcy) * heart_pulse
+                    rr = int(ty // CH)
+                    cc = int(tx // CW)
+                    if 0 <= rr < ROWS and 0 <= cc < COLS:
+                        grid[(rr, cc)] = (p["ch"], rgb_hex(p["col"]))
+
+        return grid
+
+
+# ---------------------------------------------------------------------------
+# Fast Tkinter Renderer (draws onto a pre-allocated grid of active slots)
 # ---------------------------------------------------------------------------
 class TeddySurpriseApp:
     def __init__(self, root):
@@ -447,203 +885,74 @@ class TeddySurpriseApp:
         self.root.resizable(False, False)
 
         self.canvas = tk.Canvas(
-            root,
-            width=WIDTH,
-            height=HEIGHT,
-            bg=BG_COLOR,
-            highlightthickness=0,
+            root, width=WIDTH, height=HEIGHT, bg=BG_COLOR, highlightthickness=0
         )
         self.canvas.pack()
 
+        self.engine = SceneEngine()
         self.font = (FONT_FAMILY, FONT_SIZE, "bold")
-        self.flower_pts = build_flower_points()
-        self.teddy_cells = build_teddy_grid()
 
-        # Background twinkling stars
-        self.stars = []
-        for _ in range(95):
-            sx = random.uniform(15, WIDTH - 15)
-            sy = random.uniform(15, HEIGHT - 15)
-            phase = random.uniform(0, 2 * math.pi)
-            speed = random.uniform(1.5, 4.0)
-            ch = random.choice([".", "+", "*"])
-            item = self.canvas.create_text(
-                sx, sy, text=ch, fill="#555566", font=(FONT_FAMILY, 9)
-            )
-            self.stars.append((item, phase, speed))
+        # Pool of canvas text items (only allocate max simultaneous active cells ~3800)
+        self.pool_size = 4200
+        self.items = [
+            self.canvas.create_text(-20, -20, text="", fill="#000000", font=self.font)
+            for _ in range(self.pool_size)
+        ]
+        self.prev_active = 0
 
-        # Particle pool (sized to cover teddy_cells)
-        self.particles = []
-        self.init_particles()
+        self.hint_item = self.canvas.create_text(
+            WIDTH * 0.5,
+            HEIGHT - 18,
+            text="Click the gift box to open",
+            fill="#666677",
+            font=(FONT_FAMILY, 9),
+        )
 
         self.start_time = time.perf_counter()
-        self.explosion_prepared = False
+        self.open_start_time = None
 
-        # Replay on click or Space/R
-        self.canvas.bind("<Button-1>", lambda _e: self.restart())
-        self.root.bind("<space>", lambda _e: self.restart())
-        self.root.bind("<r>", lambda _e: self.restart())
+        self.canvas.bind("<Button-1>", lambda _e: self.handle_action())
+        self.root.bind("<space>", lambda _e: self.handle_action())
+        self.root.bind("<Return>", lambda _e: self.handle_action())
+        self.root.bind("<r>", lambda _e: self.handle_action())
 
         self.animate()
 
-    def init_particles(self):
-        # Create one canvas text item per teddy cell
-        for cell in self.teddy_cells:
-            item = self.canvas.create_text(
-                WIDTH / 2,
-                HEIGHT / 2,
-                text="",
-                fill="#000000",
-                font=self.font,
-            )
-            self.particles.append({
-                "item": item,
-                "tx": cell["gx"] * CELL_W + CELL_W / 2,
-                "ty": cell["gy"] * CELL_H + CELL_H / 2,
-                "tchar": cell["char"],
-                "tcolor": cell["color"],
-                "role": cell["role"],
-                # Explosion state (populated when flower explodes)
-                "sx": WIDTH / 2,
-                "sy": HEIGHT / 2,
-                "ex": WIDTH / 2,
-                "ey": HEIGHT / 2,
-                "vx": 0.0,
-                "vy": 0.0,
-                "schar": "*",
-                "scolor": "#ff88aa",
-                "active_in_flower": False,
-            })
-
-    def restart(self):
-        self.start_time = time.perf_counter()
-        self.explosion_prepared = False
-
-    def prepare_explosion(self, flower_grid):
-        """Snapshot the flower's final frame into the particle pool and assign explosion trajectories."""
-        flower_items = list(flower_grid.items())
-        random.shuffle(flower_items)
-
-        cx = WIDTH / 2.0
-        cy = HEIGHT / 2.0
-
-        for i, p in enumerate(self.particles):
-            if i < len(flower_items):
-                (gx, gy), (ch, color, _z) = flower_items[i]
-                sx = gx * CELL_W + CELL_W / 2
-                sy = gy * CELL_H + CELL_H / 2
-                p["schar"] = ch
-                p["scolor"] = color
-                p["active_in_flower"] = True
-            else:
-                # Extra particles emerge from near the center during explosion
-                ang = random.uniform(0, 2 * math.pi)
-                rad = random.uniform(10, 90)
-                sx = cx + math.cos(ang) * rad
-                sy = cy + math.sin(ang) * rad
-                p["schar"] = random.choice([".", "*", "+", ":"])
-                p["scolor"] = "#ff99bb"
-                p["active_in_flower"] = False
-
-            p["sx"] = sx
-            p["sy"] = sy
-
-            # Outward radial velocity + slight swirl
-            dx = sx - cx
-            dy = sy - cy
-            dist = math.sqrt(dx * dx + dy * dy) or 1.0
-            speed = random.uniform(140, 360)
-            angle_jitter = random.uniform(-0.45, 0.45)
-            base_ang = math.atan2(dy, dx) + angle_jitter
-            p["ex"] = sx + math.cos(base_ang) * speed
-            p["ey"] = sy + math.sin(base_ang) * speed
-
-        self.explosion_prepared = True
+    def handle_action(self):
+        now = time.perf_counter()
+        if self.open_start_time is None:
+            self.open_start_time = now
+            self.canvas.itemconfig(self.hint_item, text="")
+        elif now - self.open_start_time > 3.8:
+            self.open_start_time = None
+            self.start_time = now
+            self.canvas.itemconfig(self.hint_item, text="Click the gift box to open")
 
     def animate(self):
         now = time.perf_counter()
         t = now - self.start_time
+        open_t = (now - self.open_start_time) if self.open_start_time is not None else None
 
-        # Update twinkling stars
-        for item, phase, speed in self.stars:
-            twinkle = 0.5 + 0.5 * math.sin(t * speed + phase)
-            v = int(60 + 185 * twinkle)
-            self.canvas.itemconfig(item, fill=f"#{v:02x}{v:02x}{min(255, v + 15):02x}")
+        grid = self.engine.compute_grid(t, open_t)
+        entries = list(grid.items())
+        count = min(len(entries), self.pool_size)
 
-        # Phase timings (in seconds)
-        T_FLOWER_END = 3.2
-        T_EXPLODE_END = 4.3
-        T_ASSEMBLE_END = 6.2
+        coords = self.canvas.coords
+        itemconfig = self.canvas.itemconfig
+        items = self.items
 
-        if t < T_FLOWER_END:
-            # Phase 1: Rotating & blooming 3D ASCII flower
-            bloom = ease_out_cubic(clamp(t / 1.1))
-            angle_y = t * 1.15
-            angle_x = 0.55 + 0.15 * math.sin(t * 1.4)
-            flower_grid = project_flower_to_grid(self.flower_pts, angle_y, angle_x, bloom)
-            flower_list = list(flower_grid.items())
+        for i in range(count):
+            (rr, cc), (ch, hex_col) = entries[i]
+            item = items[i]
+            coords(item, (cc + 0.5) * CW, (rr + 0.5) * CH)
+            itemconfig(item, text=ch, fill=hex_col)
 
-            for i, p in enumerate(self.particles):
-                if i < len(flower_list):
-                    (gx, gy), (ch, color, _z) = flower_list[i]
-                    px = gx * CELL_W + CELL_W / 2
-                    py = gy * CELL_H + CELL_H / 2
-                    self.canvas.coords(p["item"], px, py)
-                    self.canvas.itemconfig(p["item"], text=ch, fill=color)
-                else:
-                    self.canvas.itemconfig(p["item"], text="")
+        for i in range(count, self.prev_active):
+            itemconfig(items[i], text="")
+        self.prev_active = count
 
-        elif t < T_EXPLODE_END:
-            # Phase 2: Flower explodes into scattered ASCII particles
-            if not self.explosion_prepared:
-                angle_y = T_FLOWER_END * 1.15
-                angle_x = 0.55 + 0.15 * math.sin(T_FLOWER_END * 1.4)
-                flower_grid = project_flower_to_grid(self.flower_pts, angle_y, angle_x, 1.0)
-                self.prepare_explosion(flower_grid)
-
-            u = ease_out_cubic((t - T_FLOWER_END) / (T_EXPLODE_END - T_FLOWER_END))
-            for p in self.particles:
-                px = lerp(p["sx"], p["ex"], u)
-                py = lerp(p["sy"], p["ey"], u)
-                self.canvas.coords(p["item"], px, py)
-                ch = p["schar"] if u < 0.5 else random.choice(["*", "+", ".", ":", "#"])
-                self.canvas.itemconfig(p["item"], text=ch, fill=p["scolor"])
-
-        elif t < T_ASSEMBLE_END:
-            # Phase 3: Particles swirl and assemble into the Teddy Bear
-            if not self.explosion_prepared:
-                flower_grid = project_flower_to_grid(self.flower_pts, 3.6, 0.55, 1.0)
-                self.prepare_explosion(flower_grid)
-
-            raw_u = (t - T_EXPLODE_END) / (T_ASSEMBLE_END - T_EXPLODE_END)
-            u = ease_in_out_cubic(clamp(raw_u))
-            swirl = math.sin(u * math.pi) * 35.0
-
-            for idx, p in enumerate(self.particles):
-                px = lerp(p["ex"], p["tx"], u) + math.cos(u * 5.0 + idx * 0.13) * swirl * (1.0 - u)
-                py = lerp(p["ey"], p["ty"], u) + math.sin(u * 5.0 + idx * 0.13) * swirl * (1.0 - u)
-                self.canvas.coords(p["item"], px, py)
-                if u > 0.65:
-                    self.canvas.itemconfig(p["item"], text=p["tchar"], fill=p["tcolor"])
-                else:
-                    self.canvas.itemconfig(p["item"], text=p["schar"], fill=p["scolor"])
-
-        else:
-            # Phase 4: Teddy Bear breathing + heartbeat + subtle shimmer
-            idle_t = t - T_ASSEMBLE_END
-            breath_y = math.sin(idle_t * 2.0) * 2.5
-            heart_pulse = 1.0 + 0.035 * math.sin(idle_t * 4.5)
-            cx = WIDTH / 2.0
-            cy = HEIGHT / 2.0 + 40.0
-
-            for p in self.particles:
-                px = p["tx"]
-                py = p["ty"] + breath_y
-                if p["role"] in ("heart", "text"):
-                    px = cx + (px - cx) * heart_pulse
-                    py = cy + (py - cy) * heart_pulse
-                self.canvas.coords(p["item"], px, py)
-                self.canvas.itemconfig(p["item"], text=p["tchar"], fill=p["tcolor"])
+        if open_t is not None and open_t > 3.9:
+            itemconfig(self.hint_item, text="Click or press Space to replay")
 
         self.root.after(FPS_DELAY_MS, self.animate)
 
