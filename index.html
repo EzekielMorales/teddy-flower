@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Teddy Surprise</title>
+  <title>Teddy &amp; Rose Bouquet Surprise</title>
   <style>
     * {
       box-sizing: border-box;
@@ -28,10 +28,10 @@
     }
     .hint {
       position: fixed;
-      bottom: 14px;
+      bottom: 12px;
       left: 50%;
       transform: translateX(-50%);
-      color: rgba(210, 215, 235, 0.42);
+      color: rgba(210, 215, 235, 0.44);
       font-size: 12px;
       letter-spacing: 0.5px;
       pointer-events: none;
@@ -45,14 +45,16 @@
 
   <script>
     (() => {
-      // High-density ASCII grid matching reference video
+      // High-density ASCII grid (816 x 768 logical pixels)
       const CW = 6;
       const CH = 12;
       const COLS = 136;
       const ROWS = 64;
-      const WIDTH = COLS * CW;   // 816
-      const HEIGHT = ROWS * CH;  // 768
+      const CELLS = ROWS * COLS;
+      const WIDTH = COLS * CW;
+      const HEIGHT = ROWS * CH;
       const CX = WIDTH * 0.5;
+      const TAU = Math.PI * 2;
 
       // Isometric gift box dimensions
       const BW = 152.0;
@@ -66,10 +68,11 @@
 
       const clamp = (v, lo = 0, hi = 1) => (v < lo ? lo : v > hi ? hi : v);
       const lerp = (a, b, t) => a + (b - a) * t;
-      const smoothstep = (e0, e1, x) => {
-        const t = clamp(e1 !== e0 ? (x - e0) / (e1 - e0) : 0);
+      const smooth = (x) => {
+        const t = clamp(x);
         return t * t * (3 - 2 * t);
       };
+      const smoothstep = (e0, e1, x) => smooth(e1 !== e0 ? (x - e0) / (e1 - e0) : 0);
       const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t), 3);
       const easeInCubic = (t) => Math.pow(clamp(t), 3);
       const easeInOutCubic = (t) => {
@@ -86,20 +89,24 @@
       const rgbCss = (c) =>
         `rgb(${Math.round(clamp(c[0]) * 255)},${Math.round(clamp(c[1]) * 255)},${Math.round(clamp(c[2]) * 255)})`;
 
-      // Deterministic cell hash
       const HS = Array.from({ length: ROWS }, (_, r) =>
         Array.from({ length: COLS }, (_, c) => ((Math.imul(r, 73856093) ^ Math.imul(c, 19349663)) >>> 0) & 0xffff)
       );
 
-      // Seeded PRNG for deterministic particles
-      let seed = 42;
-      const rand = () => {
-        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-        return seed / 4294967296;
+      const makeRng = (initialSeed) => {
+        let s = initialSeed >>> 0;
+        return () => {
+          s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+          return s / 4294967296;
+        };
       };
+      const rand = makeRng(42);
       const randRange = (a, b) => a + (b - a) * rand();
       const randChoice = (arr) => arr[Math.floor(rand() * arr.length)];
 
+      // ===================================================================
+      // ACT 1 & 2: GIFT BOX + TEDDY BEAR ("I LOVE YOU")
+      // ===================================================================
       const PAPER_TOP = [0.94, 0.42, 0.58];
       const PAPER_LEFT = [0.86, 0.34, 0.50];
       const PAPER_RIGHT = [0.64, 0.20, 0.34];
@@ -115,14 +122,14 @@
       ];
 
       const BITMAP_FONT = {
-        I: ["#", "#", "#", "#", "#"],
+        I: ["###", " # ", " # ", " # ", "###"],
         L: ["#  ", "#  ", "#  ", "#  ", "###"],
         O: ["###", "# #", "# #", "# #", "###"],
         V: ["# #", "# #", "# #", " # ", " # "],
         E: ["###", "#  ", "###", "#  ", "###"],
         Y: ["# #", "# #", " # ", " # ", " # "],
         U: ["# #", "# #", "# #", "# #", "###"],
-        " ": [" ", " ", " ", " ", " "],
+        " ": ["   ", "   ", "   ", "   ", "   "],
       };
 
       const SPARKLE_PALETTE = [
@@ -153,9 +160,6 @@
         return ":."[hval % 2];
       }
 
-      // -------------------------------------------------------------------
-      // Closed Gift Box, Lid, Untying Bow, and 4-Panel Unfolding
-      // -------------------------------------------------------------------
       function buildClosedBoxBody() {
         const out = [];
         for (let rr = 0; rr < ROWS; rr++) {
@@ -210,7 +214,8 @@
         return out;
       }
 
-      function writeLidToGrid(gridCh, gridCol, dyOffset = 0) {
+      function writeLidToGrid(gridCh, gridCol, dyOffset = 0, fade = 1) {
+        if (fade <= 0.02) return;
         const lidCy = Y0 + BH - 12 + dyOffset;
         const minR = Math.max(0, Math.floor((lidCy - LH - 4) / CH));
         const maxR = Math.min(ROWS, Math.floor((lidCy + LH + LHT + 6) / CH) + 1);
@@ -233,9 +238,9 @@
                 if (ribD < 0.125) {
                   const rt = 1 - ribD / 0.125;
                   gridCh[idx] = rt > 0.5 ? "0" : "%";
-                  gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.90 - 0.15 * v));
+                  gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), (0.90 - 0.15 * v) * fade));
                 } else {
-                  const b = 0.88 - 0.22 * v;
+                  const b = (0.88 - 0.22 * v) * fade;
                   gridCh[idx] = shadeChar(b, -0.5, 0.3, hv);
                   gridCol[idx] = rgbCss(sc(PAPER_TOP, b));
                 }
@@ -249,9 +254,9 @@
                 if (ribD < 0.125) {
                   const rt = 1 - ribD / 0.125;
                   gridCh[idx] = rt > 0.55 ? "0" : "%";
-                  gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.80 - 0.15 * v));
+                  gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), (0.80 - 0.15 * v) * fade));
                 } else {
-                  const b = 0.72 - 0.20 * v;
+                  const b = (0.72 - 0.20 * v) * fade;
                   gridCh[idx] = shadeChar(b, 0.5, 0.3, hv);
                   gridCol[idx] = rgbCss(sc(mix(PAPER_TOP, PAPER_RIGHT, 0.45), b));
                 }
@@ -267,9 +272,9 @@
               if (ribD < 0.125) {
                 const rt = 1 - ribD / 0.125;
                 gridCh[idx] = rt > 0.55 ? "0" : rt > 0.2 ? "%" : "\\";
-                gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.88 + 0.12 * rt));
+                gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), (0.88 + 0.12 * rt) * fade));
               } else {
-                const grad = 0.86 - 0.18 * nxD - 0.10 * nyD;
+                const grad = (0.86 - 0.18 * nxD - 0.10 * nyD) * fade;
                 gridCh[idx] = shadeChar(grad, nxD, nyD, hv);
                 gridCol[idx] = rgbCss(sc(PAPER_TOP, grad));
               }
@@ -278,17 +283,52 @@
         }
       }
 
-      function writeBowToGrid(gridCh, gridCol, untieP = 0, dyOffset = 0) {
+      function writeBowToGrid(gridCh, gridCol, untieP = 0, dyOffset = 0, shimmer = 1) {
         const knotY = Y0 + BH - 22 + dyOffset;
-        const loopScale = clamp(1 - untieP * 1.35);
 
-        if (loopScale > 0.04) {
-          const rxOuter = 78 * loopScale;
-          const ryOuter = 38 * loopScale;
-          const minR = Math.max(0, Math.floor((knotY - 130 * loopScale) / CH) - 2);
+        if (untieP > 0.14) {
+          const growU = easeOutCubic(clamp((untieP - 0.14) / 0.56));
+          const splitU = easeInCubic(clamp((untieP - 0.76) / 0.24));
+          const outerDist = lerp(65, WIDTH * 0.60, growU);
+          const innerDist = lerp(0, WIDTH * 0.58, splitU);
+
+          if (outerDist > innerDist + 6) {
+            const halfThick = 17.0 * (1 - 0.20 * splitU);
+            for (let cc = 0; cc < COLS; cc++) {
+              const x = (cc + 0.5) * CW;
+              const distC = Math.abs(x - CX);
+              if (distC >= innerDist && distC <= outerDist) {
+                const centerY = knotY + 14 + 0.032 * (x - CX);
+                const tipFade = smoothstep(outerDist, outerDist - 32, distC);
+                const locThick = Math.max(7, halfThick * (0.48 + 0.52 * tipFade));
+                const r0 = Math.max(0, Math.floor((centerY - locThick) / CH));
+                const r1 = Math.min(ROWS, Math.floor((centerY + locThick) / CH) + 1);
+                for (let rr = r0; rr < r1; rr++) {
+                  const y = (rr + 0.5) * CH;
+                  const rt = 1 - Math.abs(y - centerY) / locThick;
+                  if (rt > 0) {
+                    const b = (0.62 + 0.38 * rt) * (1 - 0.15 * splitU) * shimmer;
+                    const idx = rr * COLS + cc;
+                    gridCh[idx] = rt > 0.65 ? "0" : rt > 0.38 ? "\\" : rt > 0.18 ? "%" : ":";
+                    gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), b));
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        const loopFlatten = easeInCubic(clamp(untieP / 0.78));
+        const loopH = 1 - loopFlatten;
+        const loopW = 1 - 0.52 * loopFlatten;
+
+        if (loopH > 0.08) {
+          const rxOuter = 78 * loopW;
+          const ryOuter = Math.max(8, 38 * loopH);
+          const minR = Math.max(0, Math.floor((knotY - 130 * loopH) / CH) - 2);
           const maxR = Math.min(ROWS, Math.floor((knotY + 24) / CH) + 2);
-          const minC = Math.max(0, Math.floor((CX - 185 * loopScale) / CW) - 2);
-          const maxC = Math.min(COLS, Math.floor((CX + 185 * loopScale) / CW) + 2);
+          const minC = Math.max(0, Math.floor((CX - 185 * loopW) / CW) - 2);
+          const maxC = Math.min(COLS, Math.floor((CX + 185 * loopW) / CW) + 2);
 
           for (let rr = minR; rr < maxR; rr++) {
             const y = (rr + 0.5) * CH;
@@ -296,17 +336,20 @@
               const x = (cc + 0.5) * CW;
               const idx = rr * COLS + cc;
               for (const sign of [-1, 1]) {
-                const lcx = CX + sign * 64 * loopScale;
-                const lcy = knotY - 42 * loopScale;
+                const lcx = CX + sign * 64 * loopW;
+                const lcy = knotY - 42 * loopH + (1 - loopH) * 8;
                 const dx = x - lcx;
                 const dy = y - lcy;
-                const ang = sign * 0.50;
+                const ang = sign * 0.50 * (0.35 + 0.65 * loopH);
                 const rxP = dx * Math.cos(ang) - dy * Math.sin(ang);
                 const ryP = dx * Math.sin(ang) + dy * Math.cos(ang);
                 const d = Math.hypot(rxP / rxOuter, ryP / ryOuter);
-                if (d >= 0.36 && d <= 1.0) {
-                  const ringT = 1 - Math.abs(d - 0.68) / 0.32;
-                  const b = 0.64 + 0.36 * ringT;
+                const innerHole = 0.36 * loopH;
+                if (d >= innerHole && d <= 1.0) {
+                  const mid = 0.5 * (innerHole + 1.0);
+                  const halfSpan = Math.max(0.12, 0.5 * (1.0 - innerHole));
+                  const ringT = clamp(1 - Math.abs(d - mid) / halfSpan);
+                  const b = (0.64 + 0.36 * ringT) * shimmer;
                   gridCh[idx] = ringT > 0.72 ? "0" : ringT > 0.42 ? "\\" : ringT > 0.2 ? "%" : ":";
                   gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, ringT), b));
                 }
@@ -315,51 +358,21 @@
           }
 
           const kr0 = Math.max(0, Math.floor((knotY - 16) / CH));
-          const kr1 = Math.min(ROWS, Math.floor((knotY + 14) / CH) + 1);
+          const kr1 = Math.min(ROWS, Math.floor((knotY + 16) / CH) + 1);
           const kc0 = Math.max(0, Math.floor((CX - 20) / CW));
           const kc1 = Math.min(COLS, Math.floor((CX + 20) / CW) + 1);
-          const ks = Math.max(0.35, loopScale);
+          const ks = Math.max(0.30, loopW);
+          const kh = Math.max(0.35, loopH);
           for (let rr = kr0; rr < kr1; rr++) {
             const y = (rr + 0.5) * CH;
             for (let cc = kc0; cc < kc1; cc++) {
               const x = (cc + 0.5) * CW;
-              const d = ((x - CX) / (16 * ks)) ** 2 + ((y - knotY) / (11 * ks)) ** 2;
+              const d = ((x - CX) / (16 * ks)) ** 2 + ((y - (knotY + (1 - loopH) * 8)) / (11 * kh)) ** 2;
               if (d <= 1) {
                 const rt = 1 - d;
                 const idx = rr * COLS + cc;
                 gridCh[idx] = rt > 0.5 ? "0" : "%";
-                gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, 0.85), 0.78 + 0.22 * rt));
-              }
-            }
-          }
-        }
-
-        if (untieP > 0.02) {
-          const pull = easeInOutCubic(clamp(untieP));
-          const innerX = lerp(0, WIDTH * 0.56, smoothstep(0.72, 1.0, pull));
-          const outerX = lerp(55, WIDTH * 0.62, smoothstep(0.0, 0.68, pull));
-          if (outerX > innerX + 8) {
-            for (const sign of [-1, 1]) {
-              const xStart = CX + sign * innerX;
-              const xEnd = CX + sign * outerX;
-              const c0 = Math.max(0, Math.floor(Math.min(xStart, xEnd) / CW));
-              const c1 = Math.min(COLS, Math.floor(Math.max(xStart, xEnd) / CW) + 1);
-              for (let cc = c0; cc < c1; cc++) {
-                const x = (cc + 0.5) * CW;
-                const distC = Math.abs(x - CX);
-                const waveY = knotY + 6 - 0.025 * distC + Math.sin(distC * 0.035 - pull * 8) * 5;
-                const halfThick = 15 * (1 - 0.3 * pull);
-                const r0 = Math.max(0, Math.floor((waveY - halfThick) / CH));
-                const r1 = Math.min(ROWS, Math.floor((waveY + halfThick) / CH) + 1);
-                for (let rr = r0; rr < r1; rr++) {
-                  const y = (rr + 0.5) * CH;
-                  const rt = 1 - Math.abs(y - waveY) / Math.max(1, halfThick);
-                  if (rt > 0) {
-                    const idx = rr * COLS + cc;
-                    gridCh[idx] = rt > 0.7 ? "0" : rt > 0.4 ? "\\" : ":";
-                    gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.65 + 0.35 * rt));
-                  }
-                }
+                gridCol[idx] = rgbCss(sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, 0.85), (0.78 + 0.22 * rt) * shimmer));
               }
             }
           }
@@ -444,14 +457,11 @@
         }
       }
 
-      // -------------------------------------------------------------------
-      // Sitting Plush Teddy Bear Builder
-      // -------------------------------------------------------------------
       function renderBitmapText(text, centerC, centerR) {
         const rows = 5;
-        const gap = 2;
+        const gap = 1;
         const chars = [...text];
-        const widths = chars.map((c) => (c === " " ? 2 : BITMAP_FONT[c][0].length));
+        const widths = chars.map((c) => BITMAP_FONT[c][0].length);
         const totalW = widths.reduce((a, b) => a + b, 0) + gap * (chars.length - 1);
         const startC = Math.round(centerC - totalW / 2);
         const startR = Math.round(centerR - rows / 2);
@@ -529,80 +539,62 @@
             let part = null;
             let norm = [0, 0, 1];
 
-            // 1. Ears
             for (const s of [-1, 1]) {
               const e = ellipsoid(x, y, s * 0.52, -0.89, 0.22, 0.145);
               if (e) {
                 const zw = e[2] * 0.25 - 0.12;
                 if (zw > bestZ) {
-                  bestZ = zw;
-                  norm = e;
+                  bestZ = zw; norm = e;
                   const inn = ellipsoid(x, y, s * 0.51, -0.88, 0.11, 0.075);
                   part = inn ? "inner_ear" : "head_fur";
                 }
               }
             }
 
-            // 2. Torso
             {
               const tUp = ellipsoid(x, y, 0, 0.02, 0.76, 0.58);
               if (tUp) {
                 const zw = tUp[2] * 0.56;
                 if (zw > bestZ) {
-                  bestZ = zw;
-                  norm = tUp;
+                  bestZ = zw; norm = tUp;
                   part = y < -0.04 ? "sweater" : "belly_fur";
                 }
               }
             }
 
-            // 3. Chubby legs
             for (const s of [-1, 1]) {
               const leg = ellipsoid(x, y, s * 0.40, 0.56, 0.44, 0.34, s * 0.25);
               if (leg) {
                 const zw = leg[2] * 0.52 + 0.08;
-                if (zw > bestZ) {
-                  bestZ = zw;
-                  norm = leg;
-                  part = "belly_fur";
-                }
+                if (zw > bestZ) { bestZ = zw; norm = leg; part = "belly_fur"; }
               }
             }
 
-            // 4. Outstretched cozy arms
             for (const s of [-1, 1]) {
               const arm = ellipsoid(x, y, s * 0.80, 0.13, 0.50, 0.19, s * 0.34);
               if (arm) {
                 const zw = arm[2] * 0.44 + 0.16;
                 if (zw > bestZ) {
-                  bestZ = zw;
-                  norm = arm;
+                  bestZ = zw; norm = arm;
                   part = Math.abs(x) > 0.88 || y > 0.20 ? "arm_warm" : "sweater";
                 }
               }
             }
 
-            // 5. Head & Face
             {
               const hd = ellipsoid(x, y, 0, -0.56, 0.74, 0.39);
               if (hd) {
                 const zw = hd[2] * 0.65 + 0.18;
                 if (zw > bestZ) {
-                  bestZ = zw;
-                  norm = hd;
-                  part = "head_fur";
-
+                  bestZ = zw; norm = hd; part = "head_fur";
                   const muz = ellipsoid(x, y, 0, -0.44, 0.26, 0.145);
                   if (muz) { part = "muzzle"; norm = muz; }
-
                   const nose = ellipsoid(x, y, 0, -0.49, 0.068, 0.036);
                   if (nose) { part = "nose"; norm = nose; }
-
                   if (Math.abs(x) < 0.13 && y >= -0.40 && y <= -0.34) {
                     const smileY = -0.385 + 0.85 * x * x;
                     if (Math.abs(y - smileY) < 0.024) part = "smile";
                   }
-
                   for (const s of [-1, 1]) {
                     const eo = ellipsoid(x, y, s * 0.21, -0.56, 0.068, 0.056);
                     if (eo) {
@@ -615,14 +607,12 @@
               }
             }
 
-            // 6. Wide forward-facing oval footpads
             for (const s of [-1, 1]) {
               const sole = ellipsoid(x, y, s * 0.55, 0.88, 0.48, 0.175, s * 0.10);
               if (sole) {
                 const zw = sole[2] * 0.50 + 0.45;
                 if (zw > bestZ) {
-                  bestZ = zw;
-                  norm = sole;
+                  bestZ = zw; norm = sole;
                   const pIn = ellipsoid(x, y, s * 0.55, 0.89, 0.31, 0.105, s * 0.10);
                   const pGr = ellipsoid(x, y, s * 0.55, 0.885, 0.36, 0.125, s * 0.10);
                   part = pIn ? "sole_white" : pGr ? "sole_groove" : "sole_pink";
@@ -630,18 +620,16 @@
               }
             }
 
-            // 7. Center Glowing Red Heart with "I LOVE YOU"
+            let hVal = 999;
             {
-              const hx = x / 0.70;
-              const hy = -(y - 0.14) / 0.46;
-              const hVal = (hx * hx + hy * hy - 1) ** 3 - hx * hx * hy ** 3;
+              const hx = x / 0.68;
+              const hy = -(y - 0.14) / 0.45;
+              hVal = (hx * hx + hy * hy - 1) ** 3 - hx * hx * hy ** 3;
               if (hVal <= 0) {
                 const hz = Math.sqrt(clamp(-hVal * 0.75));
                 const zw = hz * 0.48 + 0.65;
                 if (zw > bestZ) {
-                  bestZ = zw;
-                  norm = [hx * 0.55, -hy * 0.55, hz];
-                  part = "heart";
+                  bestZ = zw; norm = [hx * 0.55, -hy * 0.55, hz]; part = "heart";
                 }
               }
             }
@@ -659,12 +647,12 @@
             const key = `${rr},${cc}`;
             if (part === "heart") {
               if (textLit.has(key)) {
-                ch = "0"; col = [1, 1, 1];
+                ch = "0"; col = [1, 1, 1]; part = "heart_text";
               } else if (textHalo.has(key)) {
-                ch = ":"; col = [0.62, 0.10, 0.12];
+                ch = ":"; col = [0.64, 0.10, 0.12]; part = "heart_halo";
               } else {
                 const hb = clamp(0.38 + 0.62 * diff);
-                col = sc([0.94, 0.18, 0.22], hb);
+                col = sc([0.92, 0.16, 0.20], hb);
                 ch = shadeChar(hb, nx, ny, hv);
               }
             } else if (part === "head_fur") {
@@ -708,15 +696,336 @@
               ch = "0%@"[hv % 3];
             }
 
-            cells.push({ rr, cc, ch, col, css: rgbCss(col), part });
+            cells.push({ rr, cc, ch, col, css: rgbCss(col), part, hVal });
           }
         }
         return cells;
       }
 
-      // -------------------------------------------------------------------
-      // Initialize Scene & Canvas Loop
-      // -------------------------------------------------------------------
+      // ===================================================================
+      // ACT 3: 3D BLOOMING ROSE BOUQUET ("F O R   Y O U   <3")
+      // ===================================================================
+      const BQ_ASCII = " .:-=+*xrctvzuonea08&$Q#B%@";
+      const WAIST_Y = -0.44;
+      const DOME_POS = [0.0, -0.16, 0.02];
+      const BOTTOM_Y = -0.88;
+
+      const cross3 = (a, b) => [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+      ];
+      const norm3 = (v) => {
+        const l = Math.hypot(v[0], v[1], v[2]) || 1;
+        return [v[0] / l, v[1] / l, v[2] / l];
+      };
+
+      function buildRoseLayout() {
+        const pos = [], dir = [], turn = [];
+        const rings = [
+          [1, 0.08, 0.56, 0.0],
+          [6, 0.48, 0.56, 0.32],
+          [12, 0.90, 0.57, 0.14],
+        ];
+        for (const [count, tilt, rad, ph] of rings) {
+          for (let i = 0; i < count; i++) {
+            const a = ph + (TAU * i) / count;
+            const d = norm3([
+              Math.sin(tilt) * Math.sin(a),
+              Math.cos(tilt) * 0.92 - 0.16 * Math.sin(tilt) * Math.cos(a),
+              Math.sin(tilt) * Math.cos(a) * 0.92 + 0.28 * Math.cos(tilt),
+            ]);
+            const p = [DOME_POS[0] + d[0] * rad, DOME_POS[1] + d[1] * rad, DOME_POS[2] + d[2] * rad];
+            const ref = Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+            const side = norm3(cross3(ref, d));
+            const fwd = cross3(d, side);
+            const spin = (pos.length * 2.39996) % TAU;
+            const cs = Math.cos(spin), sn = Math.sin(spin);
+            const s2 = [cs * side[0] + sn * fwd[0], cs * side[1] + sn * fwd[1], cs * side[2] + sn * fwd[2]];
+            const f2 = [-sn * side[0] + cs * fwd[0], -sn * side[1] + cs * fwd[1], -sn * side[2] + cs * fwd[2]];
+            pos.push(p);
+            dir.push(d);
+            turn.push([s2[0], s2[1], s2[2], d[0], d[1], d[2], f2[0], f2[1], f2[2]]);
+          }
+        }
+        return { pos, dir, turn };
+      }
+
+      const { pos: ROSE_POS, dir: ROSE_DIR, turn: ROSE_TURN } = buildRoseLayout();
+      const N_ROSES = ROSE_POS.length; // 19
+
+      // Dense spiral rose mesh cache (exact rose_bouquet.py petals() equation!)
+      const N_ANG = 195;
+      const N_ALONG = 14;
+      const ROSE_PTS = N_ANG * N_ALONG;
+      const ROSE_SCALE = 0.205;
+      const roseBaseCol = new Float32Array(ROSE_PTS * 3);
+      const roseAO = new Float32Array(ROSE_PTS);
+      {
+        let idx = 0;
+        for (let ia = 0; ia < N_ANG; ia++) {
+          const tOut = ia / (N_ANG - 1);
+          for (let il = 0; il < N_ALONG; il++) {
+            const al = 0.05 + (0.95 * il) / (N_ALONG - 1);
+            const isLip = al > 0.90;
+            roseAO[idx] = 0.18 + 0.85 * Math.pow(al, 0.82);
+            roseBaseCol[idx * 3 + 0] = isLip ? 1.00 : lerp(0.68, 1.00, tOut);
+            roseBaseCol[idx * 3 + 1] = isLip ? 0.42 : lerp(0.06, 0.18, tOut);
+            roseBaseCol[idx * 3 + 2] = isLip ? 0.48 : lerp(0.12, 0.26, tOut);
+            idx++;
+          }
+        }
+      }
+
+      const petalsCache = new Map();
+      function getRosePetals(openVal) {
+        const key = Math.round(clamp(openVal) * 24);
+        let cached = petalsCache.get(key);
+        if (cached) return cached;
+
+        const kNorm = key / 24;
+        const spread = 1.4 + 4.2 * kNorm;
+        const wBud = smooth(kNorm / 0.7);
+        const sxz = 0.72 + 0.28 * wBud;
+        const sy = 0.66 + 0.34 * wBud;
+
+        const pos = new Float32Array(ROSE_PTS * 3);
+        const nrm = new Float32Array(ROSE_PTS * 3);
+
+        for (let ia = 0; ia < N_ANG; ia++) {
+          const ang = 0.20 + (5.5 * TAU * ia) / (N_ANG - 1);
+          const lean = (Math.PI * 0.5) * Math.exp(-ang / (spread * Math.PI));
+          const sinLean = Math.sin(lean), cosLean = Math.cos(lean);
+          const modTerm = ((3.6 * ang) % TAU) / Math.PI;
+          const width = 1.0 - 0.5 * (1.25 * (1.0 - modTerm) ** 2 - 0.25);
+          const sinA = Math.sin(ang), cosA = Math.cos(ang);
+
+          for (let il = 0; il < N_ALONG; il++) {
+            const al = 0.05 + (0.95 * il) / (N_ALONG - 1);
+            const cup = 1.95653 * al * al * (1.27689 * al - 1.0) ** 2 * sinLean;
+            const r = width * (al * sinLean + cup * cosLean);
+            const y = width * (al * cosLean - cup * sinLean);
+            const o = (ia * N_ALONG + il) * 3;
+            pos[o] = r * sinA * ROSE_SCALE * sxz;
+            pos[o + 1] = y * ROSE_SCALE * sy;
+            pos[o + 2] = r * cosA * ROSE_SCALE * sxz;
+          }
+        }
+
+        // Compute smooth surface normals via finite differences + outward hint
+        for (let ia = 0; ia < N_ANG; ia++) {
+          const ang = 0.20 + (5.5 * TAU * ia) / (N_ANG - 1);
+          const hx = Math.sin(ang), hy = 0.45, hz = Math.cos(ang);
+          const ia0 = Math.max(0, ia - 1), ia1 = Math.min(N_ANG - 1, ia + 1);
+          for (let il = 0; il < N_ALONG; il++) {
+            const il0 = Math.max(0, il - 1), il1 = Math.min(N_ALONG - 1, il + 1);
+            const oA0 = (ia0 * N_ALONG + il) * 3, oA1 = (ia1 * N_ALONG + il) * 3;
+            const oL0 = (ia * N_ALONG + il0) * 3, oL1 = (ia * N_ALONG + il1) * 3;
+            const dax = pos[oA1] - pos[oA0], day = pos[oA1 + 1] - pos[oA0 + 1], daz = pos[oA1 + 2] - pos[oA0 + 2];
+            const dlx = pos[oL1] - pos[oL0], dly = pos[oL1 + 1] - pos[oL0 + 1], dlz = pos[oL1 + 2] - pos[oL0 + 2];
+            let nx = dly * daz - dlz * day;
+            let ny = dlz * dax - dlx * daz;
+            let nz = dlx * day - dly * dax;
+            if (nx * hx + ny * hy + nz * hz < 0) {
+              nx = -nx; ny = -ny; nz = -nz;
+            }
+            const nl = Math.hypot(nx, ny, nz) || 1;
+            const o = (ia * N_ALONG + il) * 3;
+            nrm[o] = nx / nl;
+            nrm[o + 1] = ny / nl;
+            nrm[o + 2] = nz / nl;
+          }
+        }
+
+        cached = { pos, nrm };
+        petalsCache.set(key, cached);
+        return cached;
+      }
+
+      function buildBouquetStatic() {
+        // Each item: [px, py, pz, nx, ny, nz, r, g, b, appearT, isRim]
+        const verts = [];
+        const pushV = (px, py, pz, nx, ny, nz, cr, cg, cb, tApp, rim = 0) => {
+          verts.push(px, py, pz, nx, ny, nz, cr, cg, cb, tApp, rim);
+        };
+
+        // 1. Bundled lower stems + curved upper stems
+        for (let k = 0; k < 11; k++) {
+          const f = Math.sqrt((k + 1) / 11);
+          const sx = 0.030 * Math.sin(1.7 * k) * f;
+          const sz = 0.030 * Math.cos(1.7 * k) * f;
+          const top = [sx, WAIST_Y + 0.10, sz];
+          const end = [sx * 2.1, BOTTOM_Y, sz * 2.1];
+          for (let iu = 0; iu < 46; iu++) {
+            const u = iu / 45;
+            const cx = lerp(end[0], top[0], u);
+            const cy = lerp(end[1], top[1], u);
+            const cz = lerp(end[2], top[2], u);
+            for (let ia = 0; ia < 7; ia++) {
+              const ang = (TAU * ia) / 7;
+              const ox = Math.cos(ang), oz = Math.sin(ang);
+              pushV(cx + 0.015 * ox, cy, cz + 0.015 * oz, ox, 0, oz, 0.24, 0.78, 0.32, u * 0.42, 0);
+            }
+          }
+        }
+        for (let k = 0; k < N_ROSES; k++) {
+          const rp = ROSE_POS[k], rd = ROSE_DIR[k];
+          const base = [rp[0] - rd[0] * 0.03, rp[1] - rd[1] * 0.03, rp[2] - rd[2] * 0.03];
+          const st = [0, WAIST_Y + 0.08, 0];
+          const bend = [0.35 * base[0], 0.5 * (st[1] + base[1]), 0.35 * base[2]];
+          for (let iu = 0; iu < 24; iu++) {
+            const u = iu / 23, om = 1 - u;
+            const cx = om * om * st[0] + 2 * om * u * bend[0] + u * u * base[0];
+            const cy = om * om * st[1] + 2 * om * u * bend[1] + u * u * base[1];
+            const cz = om * om * st[2] + 2 * om * u * bend[2] + u * u * base[2];
+            for (let ia = 0; ia < 4; ia++) {
+              const ang = (TAU * ia) / 4;
+              const n = norm3([Math.cos(ang), 0.15, Math.sin(ang)]);
+              pushV(cx + 0.013 * n[0], cy + 0.013 * n[1], cz + 0.013 * n[2], n[0], n[1], n[2], 0.22, 0.72, 0.30, 0.32 + u * 0.42, 0);
+            }
+          }
+        }
+
+        // 2. Deep green foliage dome + pointed emerald side leaves
+        for (let it = 0; it < 20; it++) {
+          const tilt = 0.08 + (0.97 * it) / 19;
+          const st = Math.sin(tilt), ct = Math.cos(tilt);
+          for (let ia = 0; ia < 88; ia++) {
+            const a = (TAU * ia) / 88;
+            const r = 0.50 + 0.016 * Math.sin(7 * a + 14 * tilt);
+            const dx = st * Math.sin(a);
+            const dy = ct * 0.90 - 0.14 * st * Math.cos(a);
+            const dz = st * Math.cos(a) * 0.90 + 0.24 * ct;
+            const n = norm3([dx, dy, dz]);
+            pushV(DOME_POS[0] + r * dx, DOME_POS[1] + r * dy, DOME_POS[2] + r * dz, n[0], n[1], n[2], 0.09, 0.44, 0.16, 0.40 + 0.35 * (tilt / 1.05), 0);
+          }
+        }
+
+        const leafAngles = [-1.52, -1.32, -1.14, -0.96, 0.96, 1.14, 1.32, 1.52];
+        leafAngles.forEach((la, idxL) => {
+          const bx = 0.56 * Math.sin(la);
+          const by = -0.14 + 0.05 * (idxL % 2);
+          const bz = 0.32 * Math.cos(la) + 0.12;
+          const sideL = norm3([-Math.cos(la) * 0.3, 0.85, Math.sin(la) * 0.3]);
+          const ln = norm3([0.35 * Math.sin(la), 0.72, 0.60]);
+          for (let iu = 0; iu < 20; iu++) {
+            const ul = iu / 19;
+            const hw = 0.052 * Math.sin(Math.PI * Math.min(ul * 1.25, 1.0)) * Math.pow(1 - ul, 0.55);
+            const rx = Math.sin(la) * 0.26 * ul;
+            const ry = 0.02 * ul - 0.09 * ul * ul;
+            const rz = Math.cos(la) * 0.14 * ul;
+            for (let iw = 0; iw < 7; iw++) {
+              const wl = (iw / 6) * 2 - 1;
+              pushV(
+                bx + rx + sideL[0] * wl * hw,
+                by + ry + sideL[1] * wl * hw,
+                bz + rz + sideL[2] * wl * hw,
+                ln[0], ln[1], ln[2],
+                0.20, 0.78, 0.30,
+                0.52 + 0.32 * ul,
+                0
+              );
+            }
+          }
+        });
+
+        // 3. Pleated smoky wrapping paper cone (low in front, tall halo in back!)
+        const NA_P = 200, NV_P = 36;
+        const papPos = new Float32Array(NA_P * NV_P * 3);
+        for (let iv = 0; iv < NV_P; iv++) {
+          const pv = iv / (NV_P - 1);
+          const pvPow = Math.pow(pv, 0.78);
+          for (let ia = 0; ia < NA_P; ia++) {
+            const pa = (TAU * ia) / NA_P;
+            const backT = (1 - Math.cos(pa)) * 0.5;
+            const pTop = -0.34 + 0.83 * Math.pow(backT, 0.85) + 0.032 * Math.cos(9 * pa);
+            const pR = (0.076 + (0.42 + 0.44 * backT) * pvPow) * (1 + 0.065 * pv * Math.cos(9 * pa));
+            const py = WAIST_Y + pv * (pTop - WAIST_Y);
+            const o = (iv * NA_P + ia) * 3;
+            papPos[o] = pR * Math.sin(pa);
+            papPos[o + 1] = py;
+            papPos[o + 2] = pR * Math.cos(pa) - 0.04;
+          }
+        }
+        for (let iv = 0; iv < NV_P; iv++) {
+          const pv = iv / (NV_P - 1);
+          const iv0 = Math.max(0, iv - 1), iv1 = Math.min(NV_P - 1, iv + 1);
+          const isRim = pv > 0.955 ? 1 : 0;
+          for (let ia = 0; ia < NA_P; ia++) {
+            const pa = (TAU * ia) / NA_P;
+            const ia0 = (ia - 1 + NA_P) % NA_P, ia1 = (ia + 1) % NA_P;
+            const oA0 = (iv * NA_P + ia0) * 3, oA1 = (iv * NA_P + ia1) * 3;
+            const oV0 = (iv0 * NA_P + ia) * 3, oV1 = (iv1 * NA_P + ia) * 3;
+            const dax = papPos[oA1] - papPos[oA0], day = papPos[oA1 + 1] - papPos[oA0 + 1], daz = papPos[oA1 + 2] - papPos[oA0 + 2];
+            const dvx = papPos[oV1] - papPos[oV0], dvy = papPos[oV1 + 1] - papPos[oV0 + 1], dvz = papPos[oV1 + 2] - papPos[oV0 + 2];
+            let nx = day * dvz - daz * dvy;
+            let ny = daz * dvx - dax * dvz;
+            let nz = dax * dvy - day * dvx;
+            if (nx * Math.sin(pa) + nz * Math.cos(pa) < 0) {
+              nx = -nx; ny = -ny; nz = -nz;
+            }
+            const nl = Math.hypot(nx, ny, nz) || 1;
+            const o = (iv * NA_P + ia) * 3;
+            const wrap = (1 + Math.cos(pa)) * 0.5;
+            const appT = 0.45 + 0.50 * (0.6 * wrap + 0.4 * pv);
+            pushV(
+              papPos[o], papPos[o + 1], papPos[o + 2],
+              nx / nl, ny / nl, nz / nl,
+              isRim ? 0.54 : 0.25, isRim ? 0.55 : 0.25, isRim ? 0.60 : 0.29,
+              appT, isRim
+            );
+          }
+        }
+
+        // 4. Gold waist band + front bow + trailing ribbon tails (cleanly in front of waist!)
+        const ribY = WAIST_Y - 0.03;
+        for (let ia = 0; ia < 96; ia++) {
+          const ra = (TAU * ia) / 96;
+          const n = norm3([Math.sin(ra), 0.18, Math.cos(ra)]);
+          for (let iw = -3; iw <= 3; iw++) {
+            pushV(0.095 * Math.sin(ra), ribY + 0.009 * iw, 0.095 * Math.cos(ra) + 0.02, n[0], n[1], n[2], 0.96, 0.76, 0.26, 0.75, 0);
+          }
+        }
+        for (const sgn of [-1, 1]) {
+          const ln = norm3([sgn * 0.25, 0.35, 0.90]);
+          for (let il = 0; il < 42; il++) {
+            const lt = (TAU * il) / 42;
+            for (const wv of [-0.015, -0.005, 0.005, 0.015]) {
+              const lx = sgn * 0.098 * (1 - Math.cos(lt)) * 0.65;
+              const ly = ribY + 0.046 * Math.sin(lt) + wv;
+              const lz = 0.135 + 0.025 * Math.sin(lt * 0.5);
+              pushV(lx, ly, lz, ln[0], ln[1], ln[2], 0.98, 0.78, 0.28, 0.78, 0);
+            }
+          }
+          const tn = norm3([sgn * 0.2, 0.2, 0.95]);
+          for (let iu = 0; iu < 20; iu++) {
+            const ut = iu / 19;
+            for (const wv of [-0.012, 0, 0.012]) {
+              pushV(sgn * (0.022 + 0.068 * ut) + wv, ribY - 0.15 * ut, 0.135 - 0.012 * ut, tn[0], tn[1], tn[2], 0.94, 0.74, 0.24, 0.80, 0);
+            }
+          }
+        }
+
+        return new Float32Array(verts);
+      }
+
+      const bqStatic = buildBouquetStatic();
+      const rngStars = makeRng(21);
+      const bqStars = Array.from({ length: 210 }, () => [
+        rngStars(), rngStars(), rngStars(), rngStars(), rngStars(), rngStars(),
+      ]);
+      const rngPops = makeRng(13);
+      const bqPops = Array.from({ length: N_ROSES }, () =>
+        Array.from({ length: 14 }, () => [rngPops(), rngPops(), rngPops(), rngPops()])
+      );
+      const rngFall = makeRng(37);
+      const bqFall = Array.from({ length: 18 }, () =>
+        Array.from({ length: 8 }, () => rngFall())
+      );
+
+      // ===================================================================
+      // Initialize Teddy Particles & State Machine
+      // ===================================================================
       const closedBody = buildClosedBoxBody();
       const teddyList = buildTeddyCells();
 
@@ -724,17 +1033,22 @@
         const tx = (cell.cc + 0.5) * CW;
         const ty = (cell.rr + 0.5) * CH;
         const hNorm = clamp((56 - cell.rr) / 48.0);
-        const ang = randRange(0, Math.PI * 2);
+        const ang = randRange(0, TAU);
         const sx = CX + Math.cos(ang) * BW * 0.48 * rand();
         const sy = FCY - 25 + Math.sin(ang) * BH * 0.45 * rand();
         const bx = lerp(sx, tx, 0.65) + randRange(-95, 95);
         const by = Math.min(sy - randRange(60, 260), ty + randRange(-50, 50));
+        // Dissolve drift velocity when Teddy transforms into Bouquet
+        const dAng = Math.atan2(ty - HEIGHT * 0.5, tx - CX) + randRange(-0.7, 0.7);
+        const dSpd = randRange(80, 260);
         return {
           ...cell,
           tx, ty, sx, sy, bx, by, hNorm,
           jitter: randRange(0, 0.16),
           sparkCol: randChoice(SPARKLE_PALETTE),
           sparkCh: randChoice(["0", "%", "@", "*", "=", "/", "\\", "+"]),
+          dxOut: tx + Math.cos(dAng) * dSpd,
+          dyOut: ty + Math.sin(dAng) * dSpd - randRange(60, 190),
         };
       });
 
@@ -746,7 +1060,7 @@
         ch: randChoice(["0", "=", "*", "/", "\\", "%", "+", ":"]),
       }));
 
-      const stars = Array.from({ length: 55 }, () => ({
+      const boxStars = Array.from({ length: 55 }, () => ({
         r: Math.floor(randRange(1, ROWS - 1)),
         c: Math.floor(randRange(1, COLS - 1)),
         phase: randRange(0, 6.28),
@@ -773,172 +1087,548 @@
       window.addEventListener("resize", resize);
       resize();
 
-      const gridCh = new Array(ROWS * COLS);
-      const gridCol = new Array(ROWS * COLS);
+      const gridCh = new Array(CELLS);
+      const gridCol = new Array(CELLS);
+      const gridZ = new Float32Array(CELLS);
 
+      // Stages: "BOX" -> "TEDDY" -> "BOUQUET"
+      let stage = "BOX";
       let startTime = performance.now();
-      let openStartTime = null;
+      let stageStartTime = 0;
 
-      function handleAction() {
+      function handleAction(forceReplay = false) {
         const now = performance.now();
-        if (openStartTime === null) {
-          openStartTime = now;
-          hintEl.textContent = "";
-        } else if ((now - openStartTime) / 1000 > 3.8) {
-          openStartTime = null;
+        if (forceReplay) {
+          stage = "BOX";
           startTime = now;
           hintEl.textContent = "Click the gift box to open";
+          return;
+        }
+        if (stage === "BOX") {
+          stage = "TEDDY";
+          stageStartTime = now;
+          hintEl.textContent = "";
+        } else if (stage === "TEDDY") {
+          const openT = (now - stageStartTime) / 1000;
+          if (openT > 3.6) {
+            stage = "BOUQUET";
+            stageStartTime = now;
+            hintEl.textContent = "";
+          }
+        } else if (stage === "BOUQUET") {
+          const bqT = (now - stageStartTime) / 1000;
+          if (bqT > 10.5) {
+            stage = "BOX";
+            startTime = now;
+            hintEl.textContent = "Click the gift box to open";
+          }
         }
       }
 
-      canvas.addEventListener("click", handleAction);
+      canvas.addEventListener("click", () => handleAction(false));
       window.addEventListener("keydown", (e) => {
-        if (e.code === "Space" || e.key === "Enter" || e.key === "r" || e.key === "R") {
+        if (e.key === "r" || e.key === "R") {
           e.preventDefault();
-          handleAction();
+          handleAction(true);
+        } else if (e.code === "Space" || e.key === "Enter") {
+          e.preventDefault();
+          handleAction(false);
         }
       });
 
-      function frame(now) {
-        const t = (now - startTime) / 1000;
-        const openT = openStartTime !== null ? (now - openStartTime) / 1000 : null;
+      function renderBouquetScene(bqT) {
+        gridZ.fill(1e9);
 
-        gridCh.fill("");
-
-        // 1. Twinkling background stars
-        for (const s of stars) {
-          const tw = 0.5 + 0.5 * Math.sin(t * s.speed + s.phase);
-          if (tw > 0.25) {
-            const v = 0.25 + 0.70 * tw;
-            const idx = s.r * COLS + s.c;
-            gridCh[idx] = s.ch;
-            gridCol[idx] = rgbCss([v, v, Math.min(1, v + 0.08)]);
+        // 1. Dissolving Teddy Bear sparks during first 1.05s of transition!
+        if (bqT < 1.05) {
+          const du = easeInOutCubic(bqT / 1.05);
+          const fadeT = 1 - smoothstep(0.35, 1.0, du);
+          for (let i = 0; i < teddyParticles.length; i += 2) {
+            const p = teddyParticles[i];
+            const px = lerp(p.tx, p.dxOut, du);
+            const py = lerp(p.ty, p.dyOut, du);
+            const rr = Math.floor(py / CH);
+            const cc = Math.floor(px / CW);
+            if (rr >= 1 && rr < ROWS - 1 && cc >= 1 && cc < COLS - 1) {
+              const idx = rr * COLS + cc;
+              gridCh[idx] = du < 0.3 ? p.ch : p.sparkCh;
+              gridCol[idx] = rgbCss(sc(mix(p.col, p.sparkCol, smoothstep(0.1, 0.7, du)), fadeT));
+            }
           }
         }
 
-        if (openT === null) {
-          const bobR = Math.round(Math.sin(t * 2.2) * 0.4);
-          for (const cell of closedBody) {
-            const nr = cell.rr + bobR;
-            if (nr >= 0 && nr < ROWS) {
-              const idx = nr * COLS + cell.cc;
-              gridCh[idx] = cell.ch;
-              gridCol[idx] = cell.css;
+        const t = Math.max(0, bqT - 0.45);
+
+        // 2. Background drifting stars + 8-ray cross/diagonal starlight flares
+        for (let i = 0; i < bqStars.length; i++) {
+          const g = bqStars[i];
+          const scI = Math.floor(g[0] * (COLS - 4)) + 2;
+          const srI = Math.floor(((g[1] + t * 0.008 * (0.5 + g[3])) % 1.0) * (ROWS - 4)) + 2;
+          const beat = 2.5 + 4.5 * g[3];
+          const peak = Math.max(0, 1 - (Math.abs(((t / beat + g[4]) % 1.0) - 0.5) * beat) / 0.28);
+          const glow = 0.25 + 0.35 * g[5] + Math.pow(peak, 1.4) * 0.85;
+          const v = Math.min(1, glow * 0.84);
+          const sIdx = srI * COLS + scI;
+          if (!gridCh[sIdx]) {
+            gridCh[sIdx] = glow > 0.55 ? "+" : ".";
+            gridCol[sIdx] = rgbCss([v, Math.max(0, v - 0.03), Math.min(1, v + 0.05)]);
+          }
+
+          if (i < 14 && peak > 0.35) {
+            const reach = Math.floor(2 + 4 * peak);
+            const fv = Math.min(1, peak * 0.76);
+            for (let d = 1; d <= reach; d++) {
+              const fd = fv * (1 - d / (reach + 1));
+              const rcCss = rgbCss([fd, fd * 0.88, fd * 0.92]);
+              if (srI - d >= 1) { const k = (srI - d) * COLS + scI; gridCh[k] = "|"; gridCol[k] = rcCss; }
+              if (srI + d < ROWS - 1) { const k = (srI + d) * COLS + scI; gridCh[k] = "|"; gridCol[k] = rcCss; }
+              if (scI - d * 2 >= 1) { const k = srI * COLS + (scI - d * 2); gridCh[k] = "-"; gridCol[k] = rcCss; }
+              if (scI + d * 2 < COLS - 1) { const k = srI * COLS + (scI + d * 2); gridCh[k] = "-"; gridCol[k] = rcCss; }
+              if (d <= reach - 1) {
+                if (srI - d >= 1 && scI - d * 2 >= 1) { const k = (srI - d) * COLS + (scI - d * 2); gridCh[k] = "\\"; gridCol[k] = rcCss; }
+                if (srI - d >= 1 && scI + d * 2 < COLS - 1) { const k = (srI - d) * COLS + (scI + d * 2); gridCh[k] = "/"; gridCol[k] = rcCss; }
+                if (srI + d < ROWS - 1 && scI - d * 2 >= 1) { const k = (srI + d) * COLS + (scI - d * 2); gridCh[k] = "/"; gridCol[k] = rcCss; }
+                if (srI + d < ROWS - 1 && scI + d * 2 < COLS - 1) { const k = (srI + d) * COLS + (scI + d * 2); gridCh[k] = "\\"; gridCol[k] = rcCss; }
+              }
             }
           }
-          writeLidToGrid(gridCh, gridCol, bobR * CH);
-          writeBowToGrid(gridCh, gridCol, 0, bobR * CH);
+        }
+
+        if (bqT < 0.5) return;
+
+        // Camera matrices (gentle 3D front sway so all 19 roses always face viewer!)
+        const yaw = 0.18 * Math.sin(t * 0.52);
+        const pitch = 0.22 + 0.03 * Math.cos(t * 0.41);
+        const cy = Math.cos(yaw), sy = Math.sin(yaw);
+        const cp = Math.cos(pitch), sp = Math.sin(pitch);
+        const r00 = cy, r01 = 0, r02 = sy;
+        const r10 = sp * sy, r11 = cp, r12 = -sp * cy;
+        const r20 = -cp * sy, r21 = sp, r22 = cp * cy;
+
+        const lx = -0.28 / 1.0, ly = 0.58 / 1.0, lz = 0.76 / 1.0;
+        const ll = Math.hypot(lx, ly, lz);
+        const L0 = lx / ll, L1 = ly / ll, L2 = lz / ll;
+
+        const growP = clamp(t / 3.8);
+        const focal = 2.65;
+        const camDist = 2.55;
+        const midR = ROWS * 0.44;
+        const midC = COLS * 0.50;
+        const scaleX = ROWS * (CH / CW) * 0.45;
+        const scaleY = ROWS * 0.45;
+        const rampMax = BQ_ASCII.length - 1;
+
+        // 3. Splat static bouquet geometry (stems, foliage, side leaves, pleated paper, gold ribbon)
+        for (let o = 0; o < bqStatic.length; o += 11) {
+          if (bqStatic[o + 9] > growP) continue;
+          const px = bqStatic[o], py = bqStatic[o + 1], pz = bqStatic[o + 2];
+          const vz = r20 * px + r21 * py + r22 * pz;
+          const depth = camDist - vz;
+          if (depth <= 0.4) continue;
+
+          const vx = r00 * px + r02 * pz;
+          const vy = r10 * px + r11 * py + r12 * pz;
+          const invZ = focal / depth;
+          const cc = Math.round(midC + vx * invZ * scaleX);
+          const rr = Math.round(midR - vy * invZ * scaleY);
+          if (rr < 1 || rr >= ROWS - 1 || cc < 1 || cc >= COLS - 1) continue;
+
+          const idx = rr * COLS + cc;
+          if (depth >= gridZ[idx]) continue;
+          gridZ[idx] = depth;
+
+          const nx = bqStatic[o + 3], ny = bqStatic[o + 4], nz = bqStatic[o + 5];
+          const nvx = r00 * nx + r02 * nz;
+          const nvy = r10 * nx + r11 * ny + r12 * nz;
+          const nvz = r20 * nx + r21 * ny + r22 * nz;
+          const diff = Math.max(0, nvx * L0 + nvy * L1 + nvz * L2);
+          const facing = clamp(nvz);
+          const shade = clamp(0.24 + 0.66 * diff + 0.18 * (1 - facing) ** 2, 0.07, 1.0);
+
+          const cr = bqStatic[o + 6] * shade;
+          const cg = bqStatic[o + 7] * shade;
+          const cb = bqStatic[o + 8] * shade;
+          gridCol[idx] = rgbCss([cr, cg, cb]);
+
+          if (bqStatic[o + 10] > 0.5) {
+            let ang2d = Math.atan2(nvy, nvx) % Math.PI;
+            if (ang2d < 0) ang2d += Math.PI;
+            gridCh[idx] = ang2d < 0.38 || ang2d > 2.76 ? "|" : ang2d < 1.18 ? "/" : ang2d < 1.96 ? "-" : "\\";
+          } else {
+            gridCh[idx] = BQ_ASCII[Math.max(1, Math.floor(shade * rampMax))];
+          }
+        }
+
+        // Growing tip starburst while stems shoot up!
+        if (t < 1.5) {
+          const tipY = lerp(BOTTOM_Y, WAIST_Y + 0.12, clamp(t / 1.5));
+          const vz = r21 * tipY;
+          const invZ = focal / (camDist - vz);
+          const tc = Math.round(midC);
+          const tr = Math.round(midR - r11 * tipY * invZ * scaleY);
+          for (let d = -3; d <= 3; d++) {
+            if (tr + d >= 1 && tr + d < ROWS - 1) { gridCh[(tr + d) * COLS + tc] = "|"; gridCol[(tr + d) * COLS + tc] = "rgb(200,255,210)"; }
+            if (tc + d * 2 >= 1 && tc + d * 2 < COLS - 1) { gridCh[tr * COLS + (tc + d * 2)] = "-"; gridCol[tr * COLS + (tc + d * 2)] = "rgb(200,255,210)"; }
+          }
+        }
+
+        // 4. Splat 19 Spiral 3D Roses + Blooming Spark Pops!
+        for (let k = 0; k < N_ROSES; k++) {
+          const budAppear = 0.45 + 0.38 * (k / N_ROSES);
+          if (growP < budAppear) continue;
+          const budScale = smooth((growP - budAppear) / 0.14);
+          const roseStart = 3.7 + k * 0.23;
+          const op = smooth((t - roseStart) / 1.35);
+          const { pos: rp, nrm: rn } = getRosePetals(op);
+          const M = ROSE_TURN[k];
+          const P0 = ROSE_POS[k][0], P1 = ROSE_POS[k][1], P2 = ROSE_POS[k][2];
+
+          for (let i = 0; i < ROSE_PTS; i++) {
+            const o = i * 3;
+            const lxP = rp[o] * budScale, lyP = rp[o + 1] * budScale, lzP = rp[o + 2] * budScale;
+            const wx = lxP * M[0] + lyP * M[3] + lzP * M[6] + P0;
+            const wy = lxP * M[1] + lyP * M[4] + lzP * M[7] + P1;
+            const wz = lxP * M[2] + lyP * M[5] + lzP * M[8] + P2;
+
+            const vz = r20 * wx + r21 * wy + r22 * wz;
+            const depth = camDist - vz;
+            if (depth <= 0.4) continue;
+
+            const vx = r00 * wx + r02 * wz;
+            const vy = r10 * wx + r11 * wy + r12 * wz;
+            const invZ = focal / depth;
+            const cc = Math.round(midC + vx * invZ * scaleX);
+            const rr = Math.round(midR - vy * invZ * scaleY);
+            if (rr < 1 || rr >= ROWS - 1 || cc < 1 || cc >= COLS - 1) continue;
+
+            const idx = rr * COLS + cc;
+            if (depth >= gridZ[idx]) continue;
+            gridZ[idx] = depth;
+
+            const lnx = rn[o], lny = rn[o + 1], lnz = rn[o + 2];
+            const wnx = lnx * M[0] + lny * M[3] + lnz * M[6];
+            const wny = lnx * M[1] + lny * M[4] + lnz * M[7];
+            const wnz = lnx * M[2] + lny * M[5] + lnz * M[8];
+
+            const nvx = r00 * wnx + r02 * wnz;
+            const nvy = r10 * wnx + r11 * wny + r12 * wnz;
+            const nvz = r20 * wnx + r21 * wny + r22 * wnz;
+            const diff = Math.max(0, nvx * L0 + nvy * L1 + nvz * L2);
+            const facing = clamp(nvz);
+            const shade = clamp((0.24 + 0.66 * diff + 0.18 * (1 - facing) ** 2) * roseAO[i], 0.07, 1.0);
+
+            gridCol[idx] = rgbCss([
+              roseBaseCol[o] * shade,
+              roseBaseCol[o + 1] * shade,
+              roseBaseCol[o + 2] * shade,
+            ]);
+            gridCh[idx] = BQ_ASCII[Math.max(1, Math.floor(shade * rampMax))];
+          }
+
+          // Parabolic spark pops when each rose blooms!
+          const age = t - (roseStart + 0.85 * 1.35);
+          if (age > 0 && age < 1.35) {
+            const gp = bqPops[k];
+            const hx = P0 + ROSE_DIR[k][0] * 0.12;
+            const hy = P1 + ROSE_DIR[k][1] * 0.12;
+            const hz = P2 + ROSE_DIR[k][2] * 0.12;
+            const sFade = Math.pow(1 - age / 1.35, 1.2);
+            for (let si = 0; si < gp.length; si++) {
+              const g = gp[si];
+              const pa = g[0] * TAU;
+              const up = 0.38 + 0.65 * g[1];
+              const spd = 0.32 + 0.40 * g[2];
+              const sx = hx + Math.cos(pa) * spd * age;
+              const sy = hy + up * age - 0.85 * age * age;
+              const sz = hz + Math.sin(pa) * spd * age;
+              const vz = r20 * sx + r21 * sy + r22 * sz;
+              const sDepth = camDist - vz;
+              if (sDepth > 0.4) {
+                const invZ = focal / sDepth;
+                const scc = Math.round(midC + (r00 * sx + r02 * sz) * invZ * scaleX);
+                const srr = Math.round(midR - (r10 * sx + r11 * sy + r12 * sz) * invZ * scaleY);
+                if (srr >= 1 && srr < ROWS - 1 && scc >= 1 && scc < COLS - 1) {
+                  const idx = srr * COLS + scc;
+                  if (sDepth < gridZ[idx]) {
+                    gridCh[idx] = sFade > 0.5 ? "*" : "+";
+                    gridCol[idx] = g[3] > 0.5
+                      ? rgbCss([1.0 * sFade, 0.88 * sFade, 0.50 * sFade])
+                      : rgbCss([1.0 * sFade, 0.75 * sFade, 0.80 * sFade]);
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // 5. Fluttering falling crimson rose petals once roses have bloomed
+        const fallPoses = [["(", ")"], ["/", ""], ["-", ""], ["\\", ""], ["{", "}"], ["<", ">"]];
+        const fallTurn = [0, 1, 2, 3, 4, 3, 2, 1];
+        if (t >= 8.2) {
+          for (let k = 0; k < bqFall.length; k++) {
+            const fg = bqFall[k];
+            const since = t - 8.2 - k * (4.8 / bqFall.length);
+            if (since < 0) continue;
+            const age = since % 4.8;
+            const rk = Math.floor(fg[0] * N_ROSES);
+            const fx = ROSE_POS[rk][0] + 0.12 * Math.cos(fg[1] * TAU) + 0.22 * (fg[2] - 0.5) * age + 0.06 * Math.sin(age * (2 + 2 * fg[3]));
+            const fy = ROSE_POS[rk][1] - 0.05 - 0.28 * age;
+            const fz = ROSE_POS[rk][2] + 0.12 * Math.sin(fg[1] * TAU) + 0.18 * (fg[5] - 0.5) * age + 0.05 * Math.cos(age * (2 + fg[6]));
+            const vz = r20 * fx + r21 * fy + r22 * fz;
+            const fDepth = camDist - vz;
+            if (fDepth > 0.4) {
+              const invZ = focal / fDepth;
+              const fcc = Math.round(midC + (r00 * fx + r02 * fz) * invZ * scaleX);
+              const frr = Math.round(midR - (r10 * fx + r11 * fy + r12 * fz) * invZ * scaleY);
+              const fFade = smooth(age / 0.3) * smooth((4.8 - age) / 0.6);
+              if (frr >= 1 && frr < ROWS - 1 && fcc >= 1 && fcc < COLS - 2 && fFade > 0.1) {
+                const pose = fallPoses[fallTurn[Math.floor(age * (3 + 3 * fg[3]) + fg[4] * 8) % fallTurn.length]];
+                const pCss = rgbCss([0.92 * fFade, 0.19 * fFade, 0.26 * fFade]);
+                const idx = frr * COLS + fcc;
+                if (fDepth < gridZ[idx]) {
+                  gridCh[idx] = pose[0];
+                  gridCol[idx] = pCss;
+                  if (pose[1]) {
+                    gridCh[idx + 1] = pose[1];
+                    gridCol[idx + 1] = pCss;
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // 6. Typed shimmering "F O R   Y O U   <3" message with lub-dub beating heart!
+        if (t >= 8.5) {
+          const msg = "F O R   Y O U   <3";
+          const shown = Math.min(msg.length, Math.floor((t - 8.5) * 10));
+          const msgRow = ROWS - 7;
+          const startCol = Math.floor((COLS - msg.length) / 2);
+
+          for (let rClear = msgRow - 1; rClear <= msgRow + 1; rClear++) {
+            for (let cClear = startCol - 2; cClear <= startCol + msg.length + 2; cClear++) {
+              if (rClear >= 0 && rClear < ROWS && cClear >= 0 && cClear < COLS) {
+                gridCh[rClear * COLS + cClear] = "";
+              }
+            }
+          }
+
+          const ph = ((t - 8.5) % 1.12) / 1.12;
+          const lub = Math.exp(-(((ph - 0.14) / 0.065) ** 2));
+          const dub = 0.65 * Math.exp(-(((ph - 0.30) / 0.08) ** 2));
+          const beat = Math.min(1, lub + dub);
+
+          for (let i = 0; i < shown; i++) {
+            const chM = msg[i];
+            if (chM === " ") continue;
+            const idx = msgRow * COLS + (startCol + i);
+            gridCh[idx] = chM;
+            if (i >= msg.length - 2) {
+              gridCol[idx] = rgbCss([
+                Math.min(1, 0.84 + 0.16 * beat),
+                0.16 + 0.22 * beat,
+                0.22 + 0.20 * beat,
+              ]);
+            } else {
+              const sh = 0.86 + 0.14 * Math.sin(t * 3.5 + i * 0.5);
+              gridCol[idx] = rgbCss([0.96 * sh, 0.96 * sh, Math.min(1, 0.99 * sh)]);
+            }
+          }
+        }
+
+        if (bqT > 10.6 && !hintEl.textContent) {
+          hintEl.textContent = "Click or press R to replay";
+        }
+      }
+
+      // ===================================================================
+      // Main Render Loop
+      // ===================================================================
+      function frame(now) {
+        const t = (now - startTime) / 1000;
+        gridCh.fill("");
+
+        if (stage === "BOUQUET") {
+          renderBouquetScene((now - stageStartTime) / 1000);
         } else {
-          if (openT < 1.55) {
+          // Twinkling stars for Gift Box & Teddy stages
+          for (const s of boxStars) {
+            const tw = 0.5 + 0.5 * Math.sin(t * s.speed + s.phase);
+            if (tw > 0.25) {
+              const v = 0.25 + 0.70 * tw;
+              const idx = s.r * COLS + s.c;
+              gridCh[idx] = s.ch;
+              gridCol[idx] = rgbCss([v, v, Math.min(1, v + 0.08)]);
+            }
+          }
+
+          if (stage === "BOX") {
+            const shimmer = 0.94 + 0.06 * Math.sin(t * 2.6);
             for (const cell of closedBody) {
               const idx = cell.rr * COLS + cell.cc;
               gridCh[idx] = cell.ch;
-              gridCol[idx] = cell.css;
+              gridCol[idx] = rgbCss(sc(cell.col, shimmer));
             }
-            const lidP = smoothstep(0.98, 1.55, openT);
-            const lidDy = -easeInCubic(lidP) * 420;
-            if (lidP < 0.98) {
-              writeLidToGrid(gridCh, gridCol, lidDy);
-            }
-            const untieP = clamp(openT / 1.12);
-            if (untieP < 1.0) {
-              writeBowToGrid(gridCh, gridCol, untieP, lidDy * 0.25);
-            }
-          } else if (openT < 2.95) {
-            const unfoldU = easeInOutCubic(clamp((openT - 1.55) / 0.95));
-            const psi = unfoldU * Math.PI * 0.5;
-            const gi = smoothstep(1.55, 2.05, openT) * (1 - 0.5 * smoothstep(2.4, 2.95, openT));
-            const fadeBox = 1 - smoothstep(2.35, 2.95, openT);
-            writeFlatPanelsToGrid(gridCh, gridCol, psi, gi, fadeBox);
+            writeLidToGrid(gridCh, gridCol, 0, shimmer);
+            writeBowToGrid(gridCh, gridCol, 0, 0, shimmer);
+          } else if (stage === "TEDDY") {
+            const openT = (now - stageStartTime) / 1000;
 
-            const ringU = (openT - 1.65) / 0.75;
-            if (ringU > 0 && ringU < 1) {
-              const ringRx = 70 + ringU * 340;
-              const ringRy = 28 + ringU * 135;
-              const ringCss = rgbCss(sc([0.85, 0.80, 0.95], (1 - ringU) * 0.75));
-              for (let i = 0; i < 64; i++) {
-                const ang = (i / 64) * Math.PI * 2;
-                const rc = Math.floor((CX + Math.cos(ang) * ringRx) / CW);
-                const rr = Math.floor((FCY - 40 + Math.sin(ang) * ringRy) / CH);
-                if (rr >= 0 && rr < ROWS && rc >= 0 && rc < COLS) {
-                  const idx = rr * COLS + rc;
-                  gridCh[idx] = "o";
-                  gridCol[idx] = ringCss;
+            if (openT < 1.62) {
+              const r0 = Math.max(0, Math.floor(Y0 / CH));
+              const r1 = Math.min(ROWS, Math.floor((Y0 + 2 * BH + 4) / CH) + 1);
+              const c0 = Math.max(0, Math.floor((CX - BW) / CW));
+              const c1 = Math.min(COLS, Math.floor((CX + BW) / CW) + 1);
+              for (let rr = r0; rr < r1; rr++) {
+                const y = (rr + 0.5) * CH;
+                for (let cc = c0; cc < c1; cc++) {
+                  const x = (cc + 0.5) * CW;
+                  const e = Math.abs((x - CX) / BW) + Math.abs((y - (Y0 + BH)) / BH);
+                  if (e <= 1) {
+                    const idx = rr * COLS + cc;
+                    if (e > 0.90) {
+                      gridCh[idx] = "#";
+                      gridCol[idx] = rgbCss(sc(PAPER_TOP, 0.68));
+                    } else {
+                      gridCh[idx] = ":%"[HS[rr][cc] % 2];
+                      gridCol[idx] = rgbCss(sc([0.28, 0.04, 0.08], 0.45 + 0.45 * (1 - e)));
+                    }
+                  }
+                }
+              }
+
+              for (const cell of closedBody) {
+                const idx = cell.rr * COLS + cell.cc;
+                gridCh[idx] = cell.ch;
+                gridCol[idx] = cell.css;
+              }
+
+              const lidP = smoothstep(1.02, 1.58, openT);
+              const lidDy = -easeInCubic(lidP) * 260;
+              const lidFade = 1 - smoothstep(0.35, 0.95, lidP);
+              if (lidFade > 0.02) {
+                writeLidToGrid(gridCh, gridCol, lidDy, lidFade);
+              }
+
+              const untieP = clamp(openT / 1.18);
+              if (untieP < 1.0) {
+                writeBowToGrid(gridCh, gridCol, untieP, 0, 1);
+              }
+            } else if (openT < 2.98) {
+              const unfoldU = easeInOutCubic(clamp((openT - 1.62) / 0.95));
+              const psi = unfoldU * Math.PI * 0.5;
+              const gi = smoothstep(1.62, 2.10, openT) * (1 - 0.5 * smoothstep(2.45, 2.98, openT));
+              const fadeBox = 1 - smoothstep(2.40, 2.98, openT);
+              writeFlatPanelsToGrid(gridCh, gridCol, psi, gi, fadeBox);
+
+              const ringU = (openT - 1.60) / 0.75;
+              if (ringU > 0 && ringU < 1) {
+                const ringRx = 70 + ringU * 340;
+                const ringRy = 28 + ringU * 135;
+                const ringCss = rgbCss(sc([0.85, 0.80, 0.95], (1 - ringU) * 0.75));
+                for (let i = 0; i < 64; i++) {
+                  const ang = (i / 64) * TAU;
+                  const rc = Math.floor((CX + Math.cos(ang) * ringRx) / CW);
+                  const rr = Math.floor((FCY - 40 + Math.sin(ang) * ringRy) / CH);
+                  if (rr >= 0 && rr < ROWS && rc >= 0 && rc < COLS) {
+                    const idx = rr * COLS + rc;
+                    gridCh[idx] = "o";
+                    gridCol[idx] = ringCss;
+                  }
                 }
               }
             }
-          }
 
-          if (openT >= 1.65) {
-            const confAlpha = smoothstep(2.1, 2.9, openT);
-            if (confAlpha > 0.02) {
-              for (const cf of confetti) {
-                const tw = 0.45 + 0.55 * Math.sin(t * 3.8 + cf.phase);
-                const cxP = cf.x + Math.sin(t * 0.9 + cf.phase) * 14;
-                const cyP = cf.y + Math.cos(t * 0.8 + cf.phase) * 9;
-                const cc = Math.floor(cxP / CW);
-                const rr = Math.floor(cyP / CH);
-                if (rr >= 1 && rr < ROWS - 1 && cc >= 1 && cc < COLS - 1) {
-                  const idx = rr * COLS + cc;
-                  gridCh[idx] = cf.ch;
-                  gridCol[idx] = rgbCss(sc(cf.col, confAlpha * tw * 0.88));
+            if (openT >= 1.60) {
+              const confAlpha = smoothstep(2.05, 2.85, openT);
+              if (confAlpha > 0.02) {
+                for (const cf of confetti) {
+                  const tw = 0.45 + 0.55 * Math.sin(t * 3.8 + cf.phase);
+                  const cxP = cf.x + Math.sin(t * 0.9 + cf.phase) * 14;
+                  const cyP = cf.y + Math.cos(t * 0.8 + cf.phase) * 9;
+                  const cc = Math.floor(cxP / CW);
+                  const rr = Math.floor(cyP / CH);
+                  if (rr >= 1 && rr < ROWS - 1 && cc >= 1 && cc < COLS - 1) {
+                    const idx = rr * COLS + cc;
+                    gridCh[idx] = cf.ch;
+                    gridCol[idx] = rgbCss(sc(cf.col, confAlpha * tw * 0.88));
+                  }
                 }
               }
-            }
 
-            const idleT = Math.max(0, openT - 3.65);
-            const breathR = openT >= 3.65 ? Math.sin(idleT * 2.2) * 0.45 : 0;
-            const heartPulse = openT >= 3.65 ? 1 + 0.045 * Math.sin(idleT * 4.8) : 1;
+              let beat = 0;
+              if (openT >= 3.55) {
+                const idleT = openT - 3.55;
+                const ph = (idleT % 1.18) / 1.18;
+                const lub = Math.exp(-(((ph - 0.14) / 0.065) ** 2));
+                const dub = 0.68 * Math.exp(-(((ph - 0.31) / 0.078) ** 2));
+                beat = clamp(lub + dub);
+              }
 
-            for (let i = 0; i < teddyParticles.length; i++) {
-              const p = teddyParticles[i];
-              const startDelay = 1.65 + p.hNorm * 0.48 + p.jitter;
-              const u = clamp((openT - startDelay) / 1.15);
-              if (u <= 0) continue;
+              for (let i = 0; i < teddyParticles.length; i++) {
+                const p = teddyParticles[i];
+                const startDelay = 1.60 + p.hNorm * 0.48 + p.jitter;
+                const u = clamp((openT - startDelay) / 1.15);
+                if (u <= 0) continue;
 
-              if (u < 1) {
-                const eu = easeOutCubic(u);
-                const om = 1 - eu;
-                const px = om * om * p.sx + 2 * om * eu * p.bx + eu * eu * p.tx;
-                const py = om * om * p.sy + 2 * om * eu * p.by + eu * eu * p.ty;
-                const rr = Math.floor(py / CH);
-                const cc = Math.floor(px / CW);
-                if (rr >= 0 && rr < ROWS && cc >= 0 && cc < COLS) {
-                  const idx = rr * COLS + cc;
-                  if (eu < 0.72) {
-                    const col = mix(p.sparkCol, p.col, smoothstep(0.35, 0.72, eu));
-                    gridCh[idx] = p.sparkCh;
-                    gridCol[idx] = rgbCss(col);
+                if (u < 1) {
+                  const eu = easeOutCubic(u);
+                  const om = 1 - eu;
+                  const px = om * om * p.sx + 2 * om * eu * p.bx + eu * eu * p.tx;
+                  const py = om * om * p.sy + 2 * om * eu * p.by + eu * eu * p.ty;
+                  const rr = Math.floor(py / CH);
+                  const cc = Math.floor(px / CW);
+                  if (rr >= 0 && rr < ROWS && cc >= 0 && cc < COLS) {
+                    const idx = rr * COLS + cc;
+                    if (eu < 0.72) {
+                      const col = mix(p.sparkCol, p.col, smoothstep(0.35, 0.72, eu));
+                      gridCh[idx] = p.sparkCh;
+                      gridCol[idx] = rgbCss(col);
+                    } else {
+                      gridCh[idx] = p.ch;
+                      gridCol[idx] = p.css;
+                    }
+                  }
+                } else {
+                  const idx = p.rr * COLS + p.cc;
+                  if (beat <= 0.01) {
+                    gridCh[idx] = p.ch;
+                    gridCol[idx] = p.css;
+                  } else if (p.part === "heart") {
+                    gridCh[idx] = p.ch;
+                    gridCol[idx] = rgbCss([
+                      Math.min(1, p.col[0] * (1 + 0.28 * beat)),
+                      Math.min(1, p.col[1] + 0.10 * beat),
+                      Math.min(1, p.col[2] + 0.08 * beat),
+                    ]);
+                  } else if (p.part === "heart_halo") {
+                    gridCh[idx] = p.ch;
+                    gridCol[idx] = rgbCss(mix(p.col, [0.98, 0.30, 0.22], 0.55 * beat));
+                  } else if (
+                    (p.part === "sweater" || p.part === "belly_fur") &&
+                    p.rr <= 41 &&
+                    p.hVal > 0 &&
+                    p.hVal <= 0.032
+                  ) {
+                    const rimExpand = clamp((0.024 * beat - p.hVal) / Math.max(0.006, 0.024 * beat));
+                    const aura = clamp((0.032 - p.hVal) / 0.032) * beat * 0.45;
+                    gridCh[idx] = rimExpand > 0.45 ? "%" : p.ch;
+                    gridCol[idx] = rgbCss(mix(p.col, [0.95, 0.18, 0.22], Math.max(rimExpand * 0.88, aura)));
                   } else {
                     gridCh[idx] = p.ch;
                     gridCol[idx] = p.css;
                   }
                 }
-              } else {
-                let tx = p.tx;
-                let ty = p.ty + breathR * CH;
-                if (p.part === "heart" && heartPulse !== 1) {
-                  const hcy = (ROWS * 0.52 + 3.0) * CH;
-                  tx = CX + (tx - CX) * heartPulse;
-                  ty = hcy + (ty - hcy) * heartPulse;
-                }
-                const rr = Math.floor(ty / CH);
-                const cc = Math.floor(tx / CW);
-                if (rr >= 0 && rr < ROWS && cc >= 0 && cc < COLS) {
-                  const idx = rr * COLS + cc;
-                  gridCh[idx] = p.ch;
-                  gridCol[idx] = p.css;
-                }
               }
-            }
 
-            if (openT > 3.9 && !hintEl.textContent) {
-              hintEl.textContent = "Click or press Space to replay";
+              if (openT > 3.7 && !hintEl.textContent) {
+                hintEl.textContent = "Click the teddy bear for a surprise";
+              }
             }
           }
         }
 
-        // Render full high-density ASCII grid
+        // Draw high-density ASCII grid onto canvas
         ctx.fillStyle = "#000000";
         ctx.fillRect(0, 0, WIDTH, HEIGHT);
 

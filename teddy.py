@@ -2,6 +2,7 @@ import math
 import random
 import time
 import tkinter as tk
+import bouquet
 
 # ---------------------------------------------------------------------------
 # High-density ASCII Grid Configuration (matches video proportions & density)
@@ -95,16 +96,16 @@ PANELS = [
     ((CX, Y0 + 2.0 * BH + SHT), (BW, -BH), (0.866, 0.5), True),
 ]
 
-# Crisp 5-row bitmap font for "I LOVE YOU" inside the heart
+# Crisp 5-row bitmap font for "I LOVE YOU" inside the heart (serif "I" matching video!)
 BITMAP_FONT = {
-    "I": ["#", "#", "#", "#", "#"],
+    "I": ["###", " # ", " # ", " # ", "###"],
     "L": ["#  ", "#  ", "#  ", "#  ", "###"],
     "O": ["###", "# #", "# #", "# #", "###"],
     "V": ["# #", "# #", "# #", " # ", " # "],
     "E": ["###", "#  ", "###", "#  ", "###"],
     "Y": ["# #", "# #", " # ", " # ", " # "],
     "U": ["# #", "# #", "# #", "# #", "###"],
-    " ": [" ", " ", " ", " ", " "],
+    " ": ["   ", "   ", "   ", "   ", "   "],
 }
 
 
@@ -180,9 +181,11 @@ def closed_box_body_cells():
     return out
 
 
-def lid_cells(dy_offset=0.0):
+def lid_cells(dy_offset=0.0, fade=1.0):
     """Render overhanging isometric lid (top diamond + 2 front rims + cross ribbon)."""
     out = {}
+    if fade <= 0.02:
+        return out
     lid_cy = Y0 + BH - 12.0 + dy_offset
 
     min_r = max(0, int((lid_cy - LH - 4) // CH))
@@ -205,10 +208,10 @@ def lid_cells(dy_offset=0.0):
                     rib_d = abs(u - 0.5)
                     if rib_d < 0.125:
                         rt = 1.0 - rib_d / 0.125
-                        col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.90 - 0.15 * v)
+                        col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), (0.90 - 0.15 * v) * fade)
                         ch = "0%"[0 if rt > 0.5 else 1]
                     else:
-                        b = 0.88 - 0.22 * v
+                        b = (0.88 - 0.22 * v) * fade
                         col = sc(PAPER_TOP, b)
                         ch = shade_char(b, -0.5, 0.3, hv)
                     out[(rr, cc)] = (ch, col)
@@ -220,10 +223,10 @@ def lid_cells(dy_offset=0.0):
                     rib_d = abs(u - 0.5)
                     if rib_d < 0.125:
                         rt = 1.0 - rib_d / 0.125
-                        col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.80 - 0.15 * v)
+                        col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), (0.80 - 0.15 * v) * fade)
                         ch = "0%"[0 if rt > 0.55 else 1]
                     else:
-                        b = 0.72 - 0.20 * v
+                        b = (0.72 - 0.20 * v) * fade
                         col = sc(mix(PAPER_TOP, PAPER_RIGHT, 0.45), b)
                         ch = shade_char(b, 0.5, 0.3, hv)
                     out[(rr, cc)] = (ch, col)
@@ -232,16 +235,15 @@ def lid_cells(dy_offset=0.0):
             nx_d = (x - CX) / LW
             ny_d = (y - lid_cy) / LH
             if abs(nx_d) + abs(ny_d) <= 1.0:
-                # Isometric UV coordinates in [-0.5, 0.5]
                 iu = 0.5 * (nx_d + ny_d)
                 iv = 0.5 * (nx_d - ny_d)
                 rib_d = min(abs(iu), abs(iv))
                 if rib_d < 0.125:
                     rt = 1.0 - rib_d / 0.125
-                    col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.88 + 0.12 * rt)
+                    col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), (0.88 + 0.12 * rt) * fade)
                     ch = "0%\\"[0 if rt > 0.55 else (1 if rt > 0.2 else 2)]
                 else:
-                    grad = 0.86 - 0.18 * nx_d - 0.10 * ny_d
+                    grad = (0.86 - 0.18 * nx_d - 0.10 * ny_d) * fade
                     col = sc(PAPER_TOP, grad)
                     ch = shade_char(grad, nx_d, ny_d, hv)
                 out[(rr, cc)] = (ch, col)
@@ -251,81 +253,87 @@ def lid_cells(dy_offset=0.0):
 
 def bow_cells(untie_p=0.0, dy_offset=0.0):
     """
-    Render the two hollow angled icy-white/blue bow loops on top of the lid.
-    As untie_p goes 0 -> 1, the bow loops shrink down while two horizontal
-    ribbon tails pull outward across the left and right sides of the screen!
+    Realistic ribbon untying matching reference frames (untie_2.0 -> 2.4 -> 2.6 -> 3.1):
+    1. Sleek straight isometric-tilted satin ribbon tails pull outward from under the bow.
+    2. Bow loops stay visible on top while tails extend (like untie_2.6), then tighten into knot & split!
     """
     out = {}
     knot_y = Y0 + BH - 22.0 + dy_offset
-    loop_scale = clamp(1.0 - untie_p * 1.35)
 
-    # 1. Two upward-flaring hollow ribbon loops (matching crop_box.png!)
-    if loop_scale > 0.04:
-        rx_outer = 78.0 * loop_scale
-        ry_outer = 38.0 * loop_scale
+    # 1. Draw pulled straight satin ribbon tails FIRST so bow loops sit cleanly on top!
+    if untie_p > 0.14:
+        grow_u = ease_out_cubic(clamp((untie_p - 0.14) / 0.56))
+        split_u = ease_in_cubic(clamp((untie_p - 0.76) / 0.24))
+        outer_dist = lerp(65.0, WIDTH * 0.60, grow_u)
+        inner_dist = lerp(0.0, WIDTH * 0.58, split_u)
 
-        min_r = max(0, int((knot_y - 130 * loop_scale) // CH) - 2)
+        if outer_dist > inner_dist + 6.0:
+            half_thick = 17.0 * (1.0 - 0.20 * split_u)
+            for cc in range(COLS):
+                x = (cc + 0.5) * CW
+                dist_c = abs(x - CX)
+                if inner_dist <= dist_c <= outer_dist:
+                    center_y = (knot_y + 14.0) + 0.032 * (x - CX)
+                    tip_fade = smoothstep(outer_dist, outer_dist - 32.0, dist_c)
+                    loc_thick = max(7.0, half_thick * (0.48 + 0.52 * tip_fade))
+                    r0 = max(0, int((center_y - loc_thick) // CH))
+                    r1 = min(ROWS, int((center_y + loc_thick) // CH) + 1)
+                    for rr in range(r0, r1):
+                        y = (rr + 0.5) * CH
+                        rt = 1.0 - abs(y - center_y) / loc_thick
+                        if rt > 0.0:
+                            b = (0.62 + 0.38 * rt) * (1.0 - 0.15 * split_u)
+                            col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), b)
+                            ch = "0\\%:"[0 if rt > 0.65 else (1 if rt > 0.38 else (2 if rt > 0.18 else 3))]
+                            out[(rr, cc)] = (ch, col)
+
+    # 2. Draw two upward-flaring hollow ribbon loops ON TOP (ease_in so loops stay puffy while tails extend!)
+    loop_flatten = ease_in_cubic(clamp(untie_p / 0.78))
+    loop_h = 1.0 - loop_flatten
+    loop_w = 1.0 - 0.52 * loop_flatten
+
+    if loop_h > 0.08:
+        rx_outer = 78.0 * loop_w
+        ry_outer = max(8.0, 38.0 * loop_h)
+
+        min_r = max(0, int((knot_y - 130 * loop_h) // CH) - 2)
         max_r = min(ROWS, int((knot_y + 24) // CH) + 2)
-        min_c = max(0, int((CX - 185 * loop_scale) // CW) - 2)
-        max_c = min(COLS, int((CX + 185 * loop_scale) // CW) + 2)
+        min_c = max(0, int((CX - 185 * loop_w) // CW) - 2)
+        max_c = min(COLS, int((CX + 185 * loop_w) // CW) + 2)
 
         for rr in range(min_r, max_r):
             y = (rr + 0.5) * CH
             for cc in range(min_c, max_c):
                 x = (cc + 0.5) * CW
                 for sign in (-1.0, 1.0):
-                    lcx = CX + sign * 64.0 * loop_scale
-                    lcy = knot_y - 42.0 * loop_scale
+                    lcx = CX + sign * 64.0 * loop_w
+                    lcy = knot_y - 42.0 * loop_h + (1.0 - loop_h) * 8.0
                     dx = x - lcx
                     dy = y - lcy
-                    # Flare UPWARD and OUTWARD like butterfly/bunny-ear ribbon loops!
-                    ang = sign * 0.50
+                    ang = sign * 0.50 * (0.35 + 0.65 * loop_h)
                     rx_p = dx * math.cos(ang) - dy * math.sin(ang)
                     ry_p = dx * math.sin(ang) + dy * math.cos(ang)
                     d = math.sqrt((rx_p / rx_outer) ** 2 + (ry_p / ry_outer) ** 2)
-                    if 0.36 <= d <= 1.0:
-                        ring_t = 1.0 - abs(d - 0.68) / 0.32
+                    inner_hole = 0.36 * loop_h
+                    if inner_hole <= d <= 1.0:
+                        mid = 0.5 * (inner_hole + 1.0)
+                        half_span = max(0.12, 0.5 * (1.0 - inner_hole))
+                        ring_t = clamp(1.0 - abs(d - mid) / half_span)
                         b = 0.64 + 0.36 * ring_t
                         col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, ring_t), b)
                         ch = "0\\%:"[0 if ring_t > 0.72 else (1 if ring_t > 0.42 else (2 if ring_t > 0.2 else 3))]
                         out[(rr, cc)] = (ch, col)
 
-        # Center knot
-        for rr in range(max(0, int((knot_y - 16) // CH)), min(ROWS, int((knot_y + 14) // CH) + 1)):
+        ks = max(0.30, loop_w)
+        for rr in range(max(0, int((knot_y - 16) // CH)), min(ROWS, int((knot_y + 16) // CH) + 1)):
             y = (rr + 0.5) * CH
             for cc in range(max(0, int((CX - 20) // CW)), min(COLS, int((CX + 20) // CW) + 1)):
                 x = (cc + 0.5) * CW
-                d = ((x - CX) / (16.0 * max(0.35, loop_scale))) ** 2 + ((y - knot_y) / (11.0 * max(0.35, loop_scale))) ** 2
+                d = ((x - CX) / (16.0 * ks)) ** 2 + ((y - (knot_y + (1.0 - loop_h) * 8.0)) / (11.0 * max(0.35, loop_h))) ** 2
                 if d <= 1.0:
                     rt = 1.0 - d
                     col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, 0.85), 0.78 + 0.22 * rt)
                     out[(rr, cc)] = ("0%"[0 if rt > 0.5 else 1], col)
-
-    # 2. Continuous untying horizontal ribbon streamers pulling outward (matches frames 2.5s - 3.3s!)
-    if untie_p > 0.02:
-        pull = ease_in_out_cubic(clamp(untie_p))
-        inner_x = lerp(0.0, WIDTH * 0.56, smoothstep(0.72, 1.0, pull))
-        outer_x = lerp(55.0, WIDTH * 0.62, smoothstep(0.0, 0.68, pull))
-        if outer_x > inner_x + 8.0:
-            for sign in (-1.0, 1.0):
-                x_start = CX + sign * inner_x
-                x_end = CX + sign * outer_x
-                c0 = max(0, int(min(x_start, x_end) // CW))
-                c1 = min(COLS, int(max(x_start, x_end) // CW) + 1)
-                for cc in range(c0, c1):
-                    x = (cc + 0.5) * CW
-                    dist_from_c = abs(x - CX)
-                    wave_y = knot_y + 6.0 - 0.025 * dist_from_c + math.sin(dist_from_c * 0.035 - pull * 8.0) * 5.0
-                    half_thick = 15.0 * (1.0 - 0.3 * pull)
-                    r0 = max(0, int((wave_y - half_thick) // CH))
-                    r1 = min(ROWS, int((wave_y + half_thick) // CH) + 1)
-                    for rr in range(r0, r1):
-                        y = (rr + 0.5) * CH
-                        rt = 1.0 - abs(y - wave_y) / max(1.0, half_thick)
-                        if rt > 0.0:
-                            col = sc(mix(RIBBON_EDGE, RIBBON_BRIGHT, rt), 0.65 + 0.35 * rt)
-                            ch = "0\\%:"[0 if rt > 0.7 else (1 if rt > 0.4 else 3)]
-                            out[(rr, cc)] = (ch, col)
 
     return out
 
@@ -411,8 +419,8 @@ def flat_cells(psi, gi):
 # ---------------------------------------------------------------------------
 def render_bitmap_text(text, center_c, center_r):
     rows = 5
-    gap = 2
-    widths = [2 if ch == " " else len(BITMAP_FONT[ch][0]) for ch in text]
+    gap = 1
+    widths = [len(BITMAP_FONT[ch][0]) for ch in text]
     total_w = sum(widths) + gap * (len(text) - 1)
     start_c = int(round(center_c - total_w / 2.0))
     start_r = int(round(center_r - rows / 2.0))
@@ -580,8 +588,8 @@ def build_teddy_cells():
                             part = "sole_pink"
 
             # 8. Center Wide Glowing Red Heart with crisp "I LOVE YOU"
-            hx = x / 0.70
-            hy = -(y - 0.14) / 0.46
+            hx = x / 0.68
+            hy = -(y - 0.14) / 0.45
             h_val = (hx * hx + hy * hy - 1.0) ** 3 - (hx * hx) * (hy ** 3)
             if h_val <= 0.0:
                 hz = math.sqrt(clamp(-h_val * 0.75))
@@ -590,7 +598,9 @@ def build_teddy_cells():
                     best_z = zw
                     norm = (hx * 0.55, -hy * 0.55, hz)
                     part = "heart"
-                    extra = hz
+                    extra = h_val
+            else:
+                extra = h_val
 
             if part is None:
                 continue
@@ -607,12 +617,14 @@ def build_teddy_cells():
                 if (rr, cc) in text_lit:
                     ch = "0"
                     col = (1.0, 1.0, 1.0)
+                    part = "heart_text"
                 elif (rr, cc) in text_halo:
                     ch = ":"
-                    col = (0.62, 0.10, 0.12)
+                    col = (0.64, 0.10, 0.12)
+                    part = "heart_halo"
                 else:
                     hb = clamp(0.38 + 0.62 * diff)
-                    col = sc((0.94, 0.18, 0.22), hb)
+                    col = sc((0.92, 0.16, 0.20), hb)
                     ch = shade_char(hb, nx, ny, hv)
             elif part == "head_fur":
                 # Periwinkle-lavender fur (cool blue-violet edges, soft bright center)
@@ -669,7 +681,7 @@ def build_teddy_cells():
             else:
                 continue
 
-            cells.append((rr, cc, ch, col, part))
+            cells.append((rr, cc, ch, col, part, extra))
 
     return cells
 
@@ -695,28 +707,28 @@ class SceneEngine:
         # Precompute particle trajectories for each teddy cell (erupting from inside box!)
         rng = random.Random(42)
         self.teddy_particles = []
-        for (rr, cc, ch, col, part) in self.teddy_list:
+        for (rr, cc, ch, col, part, h_val) in self.teddy_list:
             tx = (cc + 0.5) * CW
             ty = (rr + 0.5) * CH
-            # Normalized height from bottom of teddy (0 = paws, 1 = ears)
             h_norm = clamp((56 - rr) / 48.0)
-            # Start inside the open box interior
             ang = rng.uniform(0, 2.0 * math.pi)
-            rad = rng.uniform(4.0, 1.0)
             sx = CX + math.cos(ang) * BW * 0.48 * rng.random()
             sy = FCY - 25.0 + math.sin(ang) * BH * 0.45 * rng.random()
-            # Fountain burst apex
             bx = lerp(sx, tx, 0.65) + rng.uniform(-95.0, 95.0)
             by = min(sy - rng.uniform(60.0, 260.0), ty + rng.uniform(-50.0, 50.0))
             spark_col = rng.choice(SPARKLE_PALETTE)
+            d_ang = math.atan2(ty - HEIGHT * 0.5, tx - CX) + rng.uniform(-0.7, 0.7)
+            d_spd = rng.uniform(80.0, 260.0)
             self.teddy_particles.append({
                 "rr": rr, "cc": cc, "tx": tx, "ty": ty,
-                "ch": ch, "col": col, "part": part,
+                "ch": ch, "col": col, "part": part, "h_val": h_val,
                 "sx": sx, "sy": sy, "bx": bx, "by": by,
                 "h_norm": h_norm,
                 "jitter": rng.uniform(0.0, 0.16),
                 "spark_col": spark_col,
                 "spark_ch": rng.choice(["0", "%", "@", "*", "=", "/", "\\", "+"]),
+                "dx_out": tx + math.cos(d_ang) * d_spd,
+                "dy_out": ty + math.sin(d_ang) * d_spd - rng.uniform(60.0, 190.0),
             })
 
         # Ambient floating confetti sparkles around lower half & sides (like in crop_teddy.png!)
@@ -757,55 +769,63 @@ class SceneEngine:
                 grid[(sr, sc_)] = (sch, rgb_hex((v, v, min(1.0, v + 0.08))))
 
         if open_t is None:
-            # Gentle idle float on closed gift box
-            bob_r = int(round(math.sin(t * 2.2) * 0.4))
+            # Rock-steady gift box on exact grid cells with gentle satin shimmer (no row snapping!)
+            shimmer = 0.94 + 0.06 * math.sin(t * 2.6)
             for (r, c), (ch, col) in self.closed_body.items():
-                nr = r + bob_r
-                if 0 <= nr < ROWS:
-                    grid[(nr, c)] = (ch, rgb_hex(col))
-            for (r, c), (ch, col) in lid_cells(bob_r * CH).items():
-                grid[(r, c)] = (ch, rgb_hex(col))
-            for (r, c), (ch, col) in bow_cells(0.0, bob_r * CH).items():
-                grid[(r, c)] = (ch, rgb_hex(col))
+                grid[(r, c)] = (ch, rgb_hex(sc(col, shimmer)))
+            for (r, c), (ch, col) in lid_cells(0.0, 1.0).items():
+                grid[(r, c)] = (ch, rgb_hex(sc(col, shimmer)))
+            for (r, c), (ch, col) in bow_cells(0.0, 0.0).items():
+                grid[(r, c)] = (ch, rgb_hex(sc(col, shimmer)))
             return grid
 
         # -------------------------------------------------------------------
-        # Opening Timeline (matches video frame-by-frame!):
-        # 0.00 - 1.15s: Ribbon bow unties & pulls out horizontally left/right
-        # 1.00 - 1.65s: Overhanging lid lifts straight off the top
-        # 1.45 - 2.65s: 4 box walls unfold outward (`flat_cells(psi, gi)`) + burst ring
-        # 1.75 - 3.60s: Particles erupt from box & crystallize bottom-to-top into Teddy!
-        # 3.60s+      : Teddy breathes gently, heart pulses, pastel confetti sparkles
+        # Opening Timeline:
+        # 0.00 - 1.35s: Bow loops flatten into knot & straight satin tails pull out & exit
+        # 0.82 - 1.48s: Overhanging lid lifts & fades smoothly off the top
+        # 1.45 - 2.85s: 4 box walls unfold outward (`flat_cells(psi, gi)`) + burst ring
+        # 1.60 - 3.55s: Particles erupt from box & crystallize bottom-to-top into Teddy!
+        # 3.55s+      : Zero-tear lub-dub heartbeat glow + twinkling pastel confetti!
         # -------------------------------------------------------------------
-        if open_t < 1.55:
-            # Closed box body before walls start unfolding
+        if open_t < 1.62:
+            # Draw open dark-crimson top interior underneath so when lid lifts, box looks hollow!
+            for rr in range(max(0, int((Y0) // CH)), min(ROWS, int((Y0 + 2 * BH + 4) // CH) + 1)):
+                y = (rr + 0.5) * CH
+                for cc in range(max(0, int((CX - BW) // CW)), min(COLS, int((CX + BW) // CW) + 1)):
+                    x = (cc + 0.5) * CW
+                    e = abs((x - CX) / BW) + abs((y - (Y0 + BH)) / BH)
+                    if e <= 1.0:
+                        if e > 0.90:
+                            grid[(rr, cc)] = ("#", rgb_hex(sc(PAPER_TOP, 0.68)))
+                        else:
+                            ic = sc((0.28, 0.04, 0.08), 0.45 + 0.45 * (1.0 - e))
+                            grid[(rr, cc)] = (":%"[HS[rr][cc] % 2], rgb_hex(ic))
+
             for (r, c), (ch, col) in self.closed_body.items():
                 grid[(r, c)] = (ch, rgb_hex(col))
 
-            # Lid lifts upward starting at 1.00s
-            lid_p = smoothstep(0.98, 1.55, open_t)
-            lid_dy = -ease_in_cubic(lid_p) * 420.0
-            if lid_p < 0.98:
-                for (r, c), (ch, col) in lid_cells(lid_dy).items():
+            # Lid stays still until ribbon splits (1.02s), then lifts & fades cleanly (1.02 -> 1.58s)!
+            lid_p = smoothstep(1.02, 1.58, open_t)
+            lid_dy = -ease_in_cubic(lid_p) * 260.0
+            lid_fade = 1.0 - smoothstep(0.35, 0.95, lid_p)
+            if lid_fade > 0.02:
+                for (r, c), (ch, col) in lid_cells(lid_dy, lid_fade).items():
                     grid[(r, c)] = (ch, rgb_hex(col))
 
-            # Bow unties horizontally 0.00 -> 1.15s
-            untie_p = clamp(open_t / 1.12)
+            untie_p = clamp(open_t / 1.18)
             if untie_p < 1.0:
-                for (r, c), (ch, col) in bow_cells(untie_p, lid_dy * 0.25).items():
+                for (r, c), (ch, col) in bow_cells(untie_p, 0.0).items():
                     grid[(r, c)] = (ch, rgb_hex(col))
 
-        elif open_t < 2.95:
-            # 4 walls unfold outward via flat_cells(psi, gi)
-            unfold_u = ease_in_out_cubic(clamp((open_t - 1.55) / 0.95))
+        elif open_t < 2.98:
+            unfold_u = ease_in_out_cubic(clamp((open_t - 1.62) / 0.95))
             psi = unfold_u * (math.pi * 0.5)
-            gi = smoothstep(1.55, 2.05, open_t) * (1.0 - 0.5 * smoothstep(2.4, 2.95, open_t))
-            fade_box = 1.0 - smoothstep(2.35, 2.95, open_t)
+            gi = smoothstep(1.62, 2.10, open_t) * (1.0 - 0.5 * smoothstep(2.45, 2.98, open_t))
+            fade_box = 1.0 - smoothstep(2.40, 2.98, open_t)
             for (r, c), (ch, col) in flat_cells(psi, gi).items():
                 grid[(r, c)] = (ch, rgb_hex(sc(col, fade_box)))
 
-            # Expanding shockwave ring & corner rays (like frame_3.9.png!)
-            ring_u = (open_t - 1.65) / 0.75
+            ring_u = (open_t - 1.60) / 0.75
             if 0.0 < ring_u < 1.0:
                 ring_rx = 70.0 + ring_u * 340.0
                 ring_ry = 28.0 + ring_u * 135.0
@@ -819,10 +839,9 @@ class SceneEngine:
                     if 0 <= rr < ROWS and 0 <= rc < COLS:
                         grid[(rr, rc)] = ("o", rgb_hex(sc((0.85, 0.80, 0.95), ring_b)))
 
-        # Erupting particles & bottom-to-top Teddy assembly (1.65s+)
-        if open_t >= 1.65:
-            # Ambient confetti sparkles around lower half
-            conf_alpha = smoothstep(2.1, 2.9, open_t)
+        # Erupting particles & bottom-to-top Teddy assembly (1.60s+)
+        if open_t >= 1.60:
+            conf_alpha = smoothstep(2.05, 2.85, open_t)
             if conf_alpha > 0.02:
                 for cf in self.confetti:
                     tw = 0.45 + 0.55 * math.sin(t * 3.8 + cf["phase"])
@@ -833,20 +852,23 @@ class SceneEngine:
                     if 1 <= rr < ROWS - 1 and 1 <= cc < COLS - 1:
                         grid[(rr, cc)] = (cf["ch"], rgb_hex(sc(cf["col"], conf_alpha * tw * 0.88)))
 
-            idle_t = max(0.0, open_t - 3.65)
-            breath_r = math.sin(idle_t * 2.2) * 0.45 if open_t >= 3.65 else 0.0
-            heart_pulse = 1.0 + 0.045 * math.sin(idle_t * 4.8) if open_t >= 3.65 else 1.0
+            # Realistic double-pulse ("lub-dub") heartbeat without shifting/tearing grid cells!
+            beat = 0.0
+            if open_t >= 3.55:
+                idle_t = open_t - 3.55
+                ph = (idle_t % 1.18) / 1.18
+                lub = math.exp(-(((ph - 0.14) / 0.065) ** 2))
+                dub = 0.68 * math.exp(-(((ph - 0.31) / 0.078) ** 2))
+                beat = clamp(lub + dub)
 
             for p in self.teddy_particles:
-                # Bottom-to-top crystallization delay: paws lock first, head locks last!
-                start_delay = 1.65 + p["h_norm"] * 0.48 + p["jitter"]
+                start_delay = 1.60 + p["h_norm"] * 0.48 + p["jitter"]
                 u = clamp((open_t - start_delay) / 1.15)
                 if u <= 0.0:
                     continue
 
                 if u < 1.0:
                     eu = ease_out_cubic(u)
-                    # Quadratic Bezier from box interior (sx, sy) -> burst (bx, by) -> target (tx, ty)
                     om = 1.0 - eu
                     px = om * om * p["sx"] + 2.0 * om * eu * p["bx"] + eu * eu * p["tx"]
                     py = om * om * p["sy"] + 2.0 * om * eu * p["by"] + eu * eu * p["ty"]
@@ -859,17 +881,31 @@ class SceneEngine:
                         else:
                             grid[(rr, cc)] = (p["ch"], rgb_hex(p["col"]))
                 else:
-                    tx = p["tx"]
-                    ty = p["ty"] + breath_r * CH
-                    if p["part"] == "heart" and heart_pulse != 1.0:
-                        hcx = CX
-                        hcy = (ROWS * 0.52 + 3.0) * CH
-                        tx = hcx + (tx - hcx) * heart_pulse
-                        ty = hcy + (ty - hcy) * heart_pulse
-                    rr = int(ty // CH)
-                    cc = int(tx // CW)
-                    if 0 <= rr < ROWS and 0 <= cc < COLS:
-                        grid[(rr, cc)] = (p["ch"], rgb_hex(p["col"]))
+                    # Locked onto exact (rr, cc): ZERO black gaps, ZERO row tearing!
+                    rr, cc = p["rr"], p["cc"]
+                    ch, col = p["ch"], p["col"]
+                    part = p["part"]
+                    hv_sdf = p["h_val"]
+
+                    if beat > 0.01:
+                        if part == "heart":
+                            col = sc(
+                                (min(1.0, col[0] * (1.0 + 0.28 * beat)),
+                                 min(1.0, col[1] + 0.10 * beat),
+                                 min(1.0, col[2] + 0.08 * beat)),
+                                1.0,
+                            )
+                        elif part == "heart_halo":
+                            col = mix(col, (0.98, 0.30, 0.22), 0.55 * beat)
+                        elif part in ("sweater", "belly_fur") and rr <= 41 and 0.0 < hv_sdf <= 0.032:
+                            # Tight 1-cell heart rim expansion & warm ruby aura (never bleeds to legs!)
+                            rim_expand = clamp((0.024 * beat - hv_sdf) / max(0.006, 0.024 * beat))
+                            aura = clamp((0.032 - hv_sdf) / 0.032) * beat * 0.45
+                            col = mix(col, (0.95, 0.18, 0.22), max(rim_expand * 0.88, aura))
+                            if rim_expand > 0.45:
+                                ch = "%"
+
+                    grid[(rr, cc)] = (ch, rgb_hex(col))
 
         return grid
 
@@ -892,8 +928,7 @@ class TeddySurpriseApp:
         self.engine = SceneEngine()
         self.font = (FONT_FAMILY, FONT_SIZE, "bold")
 
-        # Pool of canvas text items (only allocate max simultaneous active cells ~3800)
-        self.pool_size = 4200
+        self.pool_size = 4600
         self.items = [
             self.canvas.create_text(-20, -20, text="", fill="#000000", font=self.font)
             for _ in range(self.pool_size)
@@ -908,32 +943,57 @@ class TeddySurpriseApp:
             font=(FONT_FAMILY, 9),
         )
 
+        self.stage = "BOX"  # "BOX" -> "TEDDY" -> "BOUQUET"
         self.start_time = time.perf_counter()
-        self.open_start_time = None
+        self.stage_start_time = 0.0
 
-        self.canvas.bind("<Button-1>", lambda _e: self.handle_action())
-        self.root.bind("<space>", lambda _e: self.handle_action())
-        self.root.bind("<Return>", lambda _e: self.handle_action())
-        self.root.bind("<r>", lambda _e: self.handle_action())
+        self.canvas.bind("<Button-1>", lambda _e: self.handle_action(False))
+        self.root.bind("<space>", lambda _e: self.handle_action(False))
+        self.root.bind("<Return>", lambda _e: self.handle_action(False))
+        self.root.bind("<r>", lambda _e: self.handle_action(True))
 
         self.animate()
 
-    def handle_action(self):
+    def handle_action(self, force_replay=False):
         now = time.perf_counter()
-        if self.open_start_time is None:
-            self.open_start_time = now
-            self.canvas.itemconfig(self.hint_item, text="")
-        elif now - self.open_start_time > 3.8:
-            self.open_start_time = None
+        if force_replay:
+            self.stage = "BOX"
             self.start_time = now
             self.canvas.itemconfig(self.hint_item, text="Click the gift box to open")
+            return
+
+        if self.stage == "BOX":
+            self.stage = "TEDDY"
+            self.stage_start_time = now
+            self.canvas.itemconfig(self.hint_item, text="")
+        elif self.stage == "TEDDY":
+            if now - self.stage_start_time > 3.6:
+                self.stage = "BOUQUET"
+                self.stage_start_time = now
+                self.canvas.itemconfig(self.hint_item, text="")
+        elif self.stage == "BOUQUET":
+            if now - self.stage_start_time > 10.5:
+                self.stage = "BOX"
+                self.start_time = now
+                self.canvas.itemconfig(self.hint_item, text="Click the gift box to open")
 
     def animate(self):
         now = time.perf_counter()
         t = now - self.start_time
-        open_t = (now - self.open_start_time) if self.open_start_time is not None else None
 
-        grid = self.engine.compute_grid(t, open_t)
+        if self.stage == "BOX":
+            grid = self.engine.compute_grid(t, None)
+        elif self.stage == "TEDDY":
+            st = now - self.stage_start_time
+            grid = self.engine.compute_grid(t, st)
+            if st > 3.7:
+                self.canvas.itemconfig(self.hint_item, text="Click the teddy bear for a surprise")
+        else:
+            st = now - self.stage_start_time
+            grid = bouquet.render_bouquet_to_dict(st, self.engine.teddy_particles)
+            if st > 10.6:
+                self.canvas.itemconfig(self.hint_item, text="Click or press R to replay")
+
         entries = list(grid.items())
         count = min(len(entries), self.pool_size)
 
@@ -950,9 +1010,6 @@ class TeddySurpriseApp:
         for i in range(count, self.prev_active):
             itemconfig(items[i], text="")
         self.prev_active = count
-
-        if open_t is not None and open_t > 3.9:
-            itemconfig(self.hint_item, text="Click or press Space to replay")
 
         self.root.after(FPS_DELAY_MS, self.animate)
 
